@@ -6,7 +6,25 @@ import Database from 'better-sqlite3';
 import menuData from './menu-data';
 import type { Category, Item, Order, ShopSettings } from './types';
 
-const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
+/**
+ * Where the database and uploaded photos live. If DATA_DIR is set but can't be
+ * used (e.g. the persistent disk isn't mounted, as during a Render build or on
+ * a plan without a disk), fall back to ./data instead of crashing.
+ */
+function pickDataDir() {
+  const local = path.join(process.cwd(), 'data');
+  const wanted = process.env.DATA_DIR;
+  if (!wanted) return local;
+  try {
+    fs.mkdirSync(wanted, { recursive: true });
+    fs.accessSync(wanted, fs.constants.W_OK);
+    return wanted;
+  } catch {
+    console.warn(`[rome] DATA_DIR "${wanted}" is not writable — using ${local}. Data there is not kept between deploys.`);
+    return local;
+  }
+}
+const DATA_DIR = pickDataDir();
 
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS categories (
@@ -121,9 +139,17 @@ function open() {
   return db;
 }
 
-// One connection per server process; survives Next.js hot reloads in dev.
+// One connection per server process, opened on first use (never at build time);
+// survives Next.js hot reloads in dev.
 const g = globalThis as unknown as { __romeDb?: Database.Database };
-export const db = g.__romeDb ?? (g.__romeDb = open());
+const conn = () => g.__romeDb ?? (g.__romeDb = open());
+export const db = new Proxy({} as Database.Database, {
+  get(_, key) {
+    const real = conn();
+    const v = Reflect.get(real, key, real);
+    return typeof v === 'function' ? v.bind(real) : v;
+  },
+});
 
 /* ---------- queries ---------- */
 
