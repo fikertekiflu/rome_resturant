@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import Database from 'better-sqlite3';
 import menuData from './menu-data';
+import DISH_PHOTOS from './dish-photos';
 import type { Category, Item, Order, ShopSettings } from './types';
 
 /**
@@ -135,6 +136,16 @@ function open() {
     })();
   } else if (upgraded) {
     markFeatured(db);
+  }
+
+  // Give dishes the photos that ship with the site — once per database, so a
+  // photo the owner removes on purpose doesn't come back on the next restart.
+  if (!db.prepare("SELECT 1 FROM settings WHERE key = 'default_photos_v1'").get()) {
+    const fill = db.prepare("UPDATE items SET image = ? WHERE name = ? AND image = ''");
+    db.transaction(() => {
+      for (const [name, src] of Object.entries(DISH_PHOTOS)) fill.run(src, name);
+      db.prepare("INSERT INTO settings (key, value) VALUES ('default_photos_v1', '1')").run();
+    })();
   }
   return db;
 }
