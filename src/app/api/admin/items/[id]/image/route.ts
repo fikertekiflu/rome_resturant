@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { UPLOAD_DIR, db, getItem } from '@/lib/db';
+import { UPLOAD_DIR, getItem, setItemImage } from '@/lib/db';
 import { fail, guard } from '@/lib/server';
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -25,7 +25,7 @@ export async function POST(req: Request, { params }: Ctx) {
   const denied = await guard();
   if (denied) return denied;
   const id = Number((await params).id);
-  const item = getItem(id);
+  const item = await getItem(id);
   if (!item) return fail(404, 'Item not found.');
 
   const form = await req.formData().catch(() => null);
@@ -37,20 +37,21 @@ export async function POST(req: Request, { params }: Ctx) {
   const ext = sniff(buf);
   if (!ext) return fail(400, 'Use a JPG, PNG or WebP photo.');
 
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
   const name = `${id}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
   fs.writeFileSync(path.join(UPLOAD_DIR, name), buf);
-  db.prepare('UPDATE items SET image = ? WHERE id = ?').run(`/media/${name}`, id);
+  const updated = await setItemImage(id, `/media/${name}`);
   removeFile(item.image);
-  return NextResponse.json({ item: getItem(id) });
+  return NextResponse.json({ item: updated });
 }
 
 export async function DELETE(_req: Request, { params }: Ctx) {
   const denied = await guard();
   if (denied) return denied;
   const id = Number((await params).id);
-  const item = getItem(id);
+  const item = await getItem(id);
   if (!item) return fail(404, 'Item not found.');
-  db.prepare("UPDATE items SET image = '' WHERE id = ?").run(id);
+  const updated = await setItemImage(id, '');
   removeFile(item.image);
-  return NextResponse.json({ item: getItem(id) });
+  return NextResponse.json({ item: updated });
 }

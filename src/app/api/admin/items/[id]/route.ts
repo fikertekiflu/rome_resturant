@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { NextResponse } from 'next/server';
-import { UPLOAD_DIR, db, getItem } from '@/lib/db';
+import { UPLOAD_DIR, categoryExists, deleteItem, getItem, updateItem } from '@/lib/db';
 import { clean, fail, guard } from '@/lib/server';
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -10,7 +10,7 @@ export async function PATCH(req: Request, { params }: Ctx) {
   const denied = await guard();
   if (denied) return denied;
   const id = Number((await params).id);
-  const item = getItem(id);
+  const item = await getItem(id);
   if (!item) return fail(404, 'Item not found.');
 
   const b = (await req.json().catch(() => ({}))) as Record<string, unknown>;
@@ -25,19 +25,17 @@ export async function PATCH(req: Request, { params }: Ctx) {
   };
   if (!next.name) return fail(400, 'Name is required.');
   if (!(next.price > 0)) return fail(400, 'Price must be more than 0.');
-  if (!db.prepare('SELECT 1 FROM categories WHERE id = ?').get(next.category_id)) return fail(400, 'Pick a category.');
+  if (!(await categoryExists(next.category_id))) return fail(400, 'Pick a category.');
 
-  db.prepare('UPDATE items SET name=?, name_am=?, description=?, price=?, available=?, featured=?, category_id=? WHERE id=?')
-    .run(next.name, next.name_am, next.description, next.price, next.available ? 1 : 0, next.featured ? 1 : 0, next.category_id, id);
-  return NextResponse.json({ item: getItem(id) });
+  return NextResponse.json({ item: await updateItem(id, next) });
 }
 
 export async function DELETE(_req: Request, { params }: Ctx) {
   const denied = await guard();
   if (denied) return denied;
-  const item = getItem(Number((await params).id));
+  const item = await getItem(Number((await params).id));
   if (!item) return NextResponse.json({ ok: true });
-  db.prepare('DELETE FROM items WHERE id = ?').run(item.id);
+  await deleteItem(item.id);
   if (item.image.startsWith('/media/')) fs.rm(path.join(UPLOAD_DIR, path.basename(item.image)), { force: true }, () => {});
   return NextResponse.json({ ok: true });
 }

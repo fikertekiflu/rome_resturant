@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { getSecret } from './db';
-import type { Order } from './types';
+import type { CateringRequest, Order } from './types';
 
 /* ---------- responses & input ---------- */
 
@@ -51,13 +51,13 @@ export function adminPassword(): string {
   return process.env.ADMIN_PASSWORD || 'rome2026';
 }
 
-function sign(value: string): string {
-  return crypto.createHmac('sha256', getSecret()).update(value).digest('base64url');
+async function sign(value: string): Promise<string> {
+  return crypto.createHmac('sha256', await getSecret()).update(value).digest('base64url');
 }
 
-export function makeSessionToken(): string {
+export async function makeSessionToken(): Promise<string> {
   const expires = String(Date.now() + SESSION_DAYS * 864e5);
-  return `${expires}.${sign(expires)}`;
+  return `${expires}.${await sign(expires)}`;
 }
 
 export function safeEqual(a: string, b: string): boolean {
@@ -71,7 +71,7 @@ export async function isAdmin(): Promise<boolean> {
   if (!token) return false;
   const [expires, sig] = token.split('.');
   if (!expires || !sig || Number(expires) < Date.now()) return false;
-  return safeEqual(sig, sign(expires));
+  return safeEqual(sig, await sign(expires));
 }
 
 /** Use at the top of every admin route: `const denied = await guard(); if (denied) return denied;` */
@@ -85,6 +85,6 @@ type Listener = (event: string, data: unknown) => void;
 const gl = globalThis as unknown as { __romeListeners?: Set<Listener> };
 export const listeners: Set<Listener> = gl.__romeListeners ?? (gl.__romeListeners = new Set());
 
-export function broadcast(event: 'order' | 'settings', data: Order | unknown) {
+export function broadcast(event: 'order' | 'settings' | 'catering', data: Order | CateringRequest | unknown) {
   for (const fn of listeners) fn(event, data);
 }

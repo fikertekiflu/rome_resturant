@@ -1,6 +1,6 @@
 export const br = (n: number) => `${Number(n).toLocaleString('en-US')} Br`;
 
-/** SQLite stores UTC "YYYY-MM-DD HH:MM:SS". */
+/** DB stores UTC "YYYY-MM-DD HH:MM:SS". */
 export const parseDbDate = (s: string) => new Date(s.replace(' ', 'T') + 'Z');
 
 export const clock = (s: string) =>

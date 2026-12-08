@@ -1,29 +1,31 @@
 # Rome Cafe & Restaurant — Delivery
 
-Phone-first ordering site and kitchen dashboard. Next.js 15 (App Router) + TypeScript + Tailwind CSS v4, with SQLite for storage.
+Phone-first ordering site and kitchen dashboard. Next.js 15 (App Router) + TypeScript + Tailwind CSS v4, with MongoDB for storage.
 
 ## Run it
 
 ```bash
 npm install
+# copy .env.example → .env.local and set MONGODB_URI + ADMIN_PASSWORD
 npm run dev          # http://localhost:3000
 ```
 
 - Customer site: `/`
 - Kitchen dashboard: `/admin`. The default password is `rome2026`. Set `ADMIN_PASSWORD` in `.env.local` before going live (see `.env.example`).
 
-The first start creates `data/rome.db` and loads the full printed menu (99 items, 13 categories).
+The first start seeds the `rome_delivery` MongoDB database with the full printed menu (99 items, 13 categories) and fallback dish photos. Admin can replace any photo and toggle “Show on home page” for landing.
 
-Production: `npm run build && npm start`. Run it on a server with a disk, such as a VPS. Serverless hosts like Vercel won't work because SQLite needs a writable file and the dashboard keeps a live connection open.
+Production: `npm run build && npm start`. Uploaded photos still need a writable disk (`./data/uploads` or `DATA_DIR`).
 
 ## What's in it
 
-**Customers**: browse the menu in English and Amharic, search, add to cart (saved on the phone), check out with name, phone, area, an optional GPS pin and a kitchen note, then pay cash or telebirr on delivery. They get a live status page at `/order/<code>`.
+**Customers**: browse the menu in English and Amharic, search, add to cart (saved on the phone), check out with name, phone, area, an optional GPS pin and a kitchen note, then pay cash or telebirr on delivery. They get a live status page at `/order/<code>`. For gatherings, `/catering` lists agelgel packages and takes a request the kitchen confirms by phone.
 
 **Kitchen** (`/admin`):
 - **Orders**: new orders arrive instantly with a chime and a vibration. Each order moves New → Kitchen → Out → Done with one tap. You can call the customer or open their GPS pin in Maps from the order.
+- **Catering**: live agelgel requests (New → Confirmed → Done) plus package CRUD with photos.
 - **Today**: today's sales, a 7-day chart and the best sellers.
-- **Menu**: mark items sold out with one switch; edit prices and names; add items and categories.
+- **Menu**: mark items sold out with one switch; edit prices and names; add items and categories; upload/replace photos; feature items on the home page.
 - **Settings**: open or close ordering, delivery fee, minimum order, delivery time, phone number.
 
 ## Layout
@@ -35,7 +37,7 @@ src/
   app/api/           route handlers (public + /api/admin/*)
   components/shop/   customer UI
   components/admin/  dashboard UI, live order stream (live.tsx)
-  lib/db.ts          SQLite schema, seed, queries
+  lib/db.ts          MongoDB connection, seed, queries
   lib/server.ts      validation, rate limits, admin session, event broadcast
   lib/menu-data.ts   the printed menu, used only for the first seed
 ```

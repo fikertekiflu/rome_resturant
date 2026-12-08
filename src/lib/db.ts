@@ -2,15 +2,24 @@ import 'server-only';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import Database from 'better-sqlite3';
+import { MongoClient, type Db, type Collection } from 'mongodb';
 import menuData from './menu-data';
 import DISH_PHOTOS from './dish-photos';
-import type { Category, Item, Order, ShopSettings } from './types';
+import type {
+  Category,
+  CateringPackage,
+  CateringRequest,
+  CateringStatus,
+  Item,
+  Order,
+  OrderLine,
+  OrderStatus,
+  ShopSettings,
+} from './types';
 
 /**
- * Where the database and uploaded photos live. If DATA_DIR is set but can't be
- * used (e.g. the persistent disk isn't mounted, as during a Render build or on
- * a plan without a disk), fall back to ./data instead of crashing.
+ * Uploaded photos still live on disk. MongoDB holds menu/orders/settings.
+ * If DATA_DIR is set but not writable, fall back to ./data.
  */
 function pickDataDir() {
   const local = path.join(process.cwd(), 'data');
@@ -21,63 +30,12 @@ function pickDataDir() {
     fs.accessSync(wanted, fs.constants.W_OK);
     return wanted;
   } catch {
-    console.warn(`[rome] DATA_DIR "${wanted}" is not writable — using ${local}. Data there is not kept between deploys.`);
+    console.warn(`[rome] DATA_DIR "${wanted}" is not writable — using ${local}.`);
     return local;
   }
 }
 const DATA_DIR = pickDataDir();
-
-const SCHEMA = `
-  CREATE TABLE IF NOT EXISTS categories (
-    id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    name_am TEXT NOT NULL DEFAULT '',
-    sort INTEGER NOT NULL DEFAULT 0
-  );
-  CREATE TABLE IF NOT EXISTS items (
-    id INTEGER PRIMARY KEY,
-    category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
-    name TEXT NOT NULL,
-    name_am TEXT NOT NULL DEFAULT '',
-    description TEXT NOT NULL DEFAULT '',
-    price INTEGER NOT NULL,
-    available INTEGER NOT NULL DEFAULT 1,
-    sort INTEGER NOT NULL DEFAULT 0
-  );
-  CREATE TABLE IF NOT EXISTS orders (
-    id INTEGER PRIMARY KEY,
-    code TEXT UNIQUE NOT NULL,
-    customer_name TEXT NOT NULL,
-    phone TEXT NOT NULL,
-    area TEXT NOT NULL,
-    landmark TEXT NOT NULL DEFAULT '',
-    lat REAL,
-    lng REAL,
-    notes TEXT NOT NULL DEFAULT '',
-    payment TEXT NOT NULL DEFAULT 'cash',
-    subtotal INTEGER NOT NULL,
-    delivery_fee INTEGER NOT NULL,
-    total INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'new',
-    cancel_reason TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-  CREATE INDEX IF NOT EXISTS orders_status ON orders(status);
-  CREATE INDEX IF NOT EXISTS orders_created ON orders(created_at);
-  CREATE TABLE IF NOT EXISTS order_items (
-    id INTEGER PRIMARY KEY,
-    order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
-    item_id INTEGER,
-    name TEXT NOT NULL,
-    price INTEGER NOT NULL,
-    qty INTEGER NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS settings (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-  );
-`;
+export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 
 const DEFAULT_SETTINGS: Record<string, string> = {
   is_open: '1',
@@ -90,115 +48,273 @@ const DEFAULT_SETTINGS: Record<string, string> = {
   address: '',
 };
 
-export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
-
 // Items shown on the landing page until the owner picks their own.
 const FEATURED = ['Rome Special Burger', 'Special Combo', 'Special Pizza', 'Chechebsa with Honey', 'Special Juice', 'Tibs'];
 
-function addColumn(db: Database.Database, table: string, column: string, def: string) {
-  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-  if (cols.some((c) => c.name === column)) return false;
-  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
-  return true;
+type CategoryDoc = { id: number; name: string; name_am: string; sort: number };
+type ItemDoc = {
+  id: number;
+  category_id: number;
+  name: string;
+  name_am: string;
+  description: string;
+  price: number;
+  available: boolean;
+  featured: boolean;
+  image: string;
+  sort: number;
+};
+type OrderDoc = Omit<Order, 'items'> & { items: Omit<OrderLine, 'image'>[] };
+type SettingsDoc = { _id: 'shop'; values: Record<string, string> };
+type CounterDoc = { _id: string; seq: number };
+type CateringPackageDoc = CateringPackage;
+type CateringRequestDoc = CateringRequest;
+
+type Store = {
+  client: MongoClient;
+  db: Db;
+  categories: Collection<CategoryDoc>;
+  items: Collection<ItemDoc>;
+  orders: Collection<OrderDoc>;
+  settings: Collection<SettingsDoc>;
+  counters: Collection<CounterDoc>;
+  cateringPackages: Collection<CateringPackageDoc>;
+  cateringRequests: Collection<CateringRequestDoc>;
+  secret: string;
+};
+
+const SEED_CATERING: Omit<CateringPackage, 'id' | 'sort' | 'available' | 'image'>[] = [
+  {
+    name: 'Agelgel for 10',
+    name_am: 'አገልግል ለ 10',
+    description: 'Traditional tray for a small gathering — injera with tibs, shiro and salad.',
+    serves: 10,
+    price: 4500,
+  },
+  {
+    name: 'Agelgel for 20',
+    name_am: 'አገልግል ለ 20',
+    description: 'Family celebration tray — mixed meats, fasting sides and fresh salad.',
+    serves: 20,
+    price: 8500,
+  },
+  {
+    name: 'Agelgel for 50',
+    name_am: 'አገልግል ለ 50',
+    description: 'Large event catering — multiple trays, traditional and fasting options.',
+    serves: 50,
+    price: 20000,
+  },
+  {
+    name: 'Fasting Agelgel for 15',
+    name_am: 'የጾም አገልግል ለ 15',
+    description: 'Beyaynet-style fasting tray with shiro, gomen, salad and injera.',
+    serves: 15,
+    price: 5200,
+  },
+];
+
+const g = globalThis as unknown as { __romeMongo?: Promise<Store> };
+
+function utcNow(): string {
+  return new Date().toISOString().replace('T', ' ').slice(0, 19);
 }
 
-function markFeatured(db: Database.Database) {
-  const feature = db.prepare('UPDATE items SET featured = 1 WHERE name = ?');
-  FEATURED.forEach((n) => feature.run(n));
+async function nextId(counters: Collection<CounterDoc>, name: string): Promise<number> {
+  const doc = await counters.findOneAndUpdate(
+    { _id: name },
+    { $inc: { seq: 1 } },
+    { upsert: true, returnDocument: 'after' }
+  );
+  return doc!.seq;
 }
 
-function open() {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const db = new Database(path.join(DATA_DIR, 'rome.db'));
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  db.exec(SCHEMA);
-  addColumn(db, 'items', 'image', "TEXT NOT NULL DEFAULT ''");
-  const upgraded = addColumn(db, 'items', 'featured', 'INTEGER NOT NULL DEFAULT 0');
+async function seedCatering(store: Store) {
+  const { cateringPackages, counters, settings } = store;
+  const n = await cateringPackages.countDocuments();
+  if (n > 0) return;
+
+  const fallbacks = [
+    DISH_PHOTOS['Tibs'] || DISH_PHOTOS['Special Combo'] || '',
+    DISH_PHOTOS['Special Combo'] || DISH_PHOTOS['Tibs'] || '',
+    DISH_PHOTOS['Full Injera'] || DISH_PHOTOS['Beyaynet'] || '',
+    DISH_PHOTOS['Beyaynet'] || DISH_PHOTOS['Fasting Combo'] || '',
+  ];
+  const docs: CateringPackageDoc[] = SEED_CATERING.map((p, i) => ({
+    id: i + 1,
+    ...p,
+    image: fallbacks[i] || '',
+    available: true,
+    sort: i,
+  }));
+  await cateringPackages.insertMany(docs);
+  await counters.updateOne({ _id: 'catering_packages' }, { $set: { seq: docs.length } }, { upsert: true });
+  await counters.updateOne({ _id: 'catering_requests' }, { $setOnInsert: { seq: 0 } }, { upsert: true });
+  await settings.updateOne({ _id: 'shop' }, { $set: { 'values.catering_seed_v1': '1' } });
+}
+
+async function seed(store: Store) {
+  const { categories, items, settings, counters } = store;
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
-  const setDefault = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
-  for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) setDefault.run(k, v);
-  setDefault.run('secret', crypto.randomBytes(32).toString('hex'));
+  const existing = await settings.findOne({ _id: 'shop' });
+  const values = { ...DEFAULT_SETTINGS, ...(existing?.values ?? {}) };
+  if (!values.secret) values.secret = crypto.randomBytes(32).toString('hex');
+  await settings.updateOne({ _id: 'shop' }, { $set: { values } }, { upsert: true });
+  store.secret = values.secret;
 
-  const { n } = db.prepare('SELECT COUNT(*) AS n FROM categories').get() as { n: number };
-  if (n === 0) {
-    const addCat = db.prepare('INSERT INTO categories (name, name_am, sort) VALUES (?, ?, ?)');
-    const addItem = db.prepare(
-      'INSERT INTO items (category_id, name, name_am, price, sort) VALUES (?, ?, ?, ?, ?)'
-    );
-    db.transaction(() => {
-      menuData.forEach((cat, ci) => {
-        const { lastInsertRowid } = addCat.run(cat.name, cat.am, ci);
-        cat.items.forEach(([name, am, price], ii) => addItem.run(lastInsertRowid, name, am, price, ii));
+  const catCount = await categories.countDocuments();
+  if (catCount === 0) {
+    let catId = 0;
+    let itemId = 0;
+    const catDocs: CategoryDoc[] = [];
+    const itemDocs: ItemDoc[] = [];
+    menuData.forEach((cat, ci) => {
+      catId += 1;
+      catDocs.push({ id: catId, name: cat.name, name_am: cat.am, sort: ci });
+      cat.items.forEach(([name, am, price], ii) => {
+        itemId += 1;
+        itemDocs.push({
+          id: itemId,
+          category_id: catId,
+          name,
+          name_am: am,
+          description: '',
+          price,
+          available: true,
+          featured: FEATURED.includes(name),
+          image: DISH_PHOTOS[name] ?? '',
+          sort: ii,
+        });
       });
-      markFeatured(db);
-    })();
-  } else if (upgraded) {
-    markFeatured(db);
+    });
+    if (catDocs.length) await categories.insertMany(catDocs);
+    if (itemDocs.length) await items.insertMany(itemDocs);
+    await counters.updateOne({ _id: 'categories' }, { $set: { seq: catId } }, { upsert: true });
+    await counters.updateOne({ _id: 'items' }, { $set: { seq: itemId } }, { upsert: true });
+    await counters.updateOne({ _id: 'orders' }, { $setOnInsert: { seq: 0 } }, { upsert: true });
+    await settings.updateOne({ _id: 'shop' }, { $set: { 'values.default_photos_v1': '1' } });
+  } else if (!values.default_photos_v1) {
+    // One-time: fill empty images with the shipped fallbacks; never re-apply after admin clears a photo.
+    const ops = Object.entries(DISH_PHOTOS).map(([name, src]) =>
+      items.updateOne({ name, image: '' }, { $set: { image: src } })
+    );
+    await Promise.all(ops);
+    for (const name of FEATURED) {
+      await items.updateOne({ name }, { $set: { featured: true } });
+    }
+    await settings.updateOne({ _id: 'shop' }, { $set: { 'values.default_photos_v1': '1' } });
   }
 
-  // Give dishes the photos that ship with the site — once per database, so a
-  // photo the owner removes on purpose doesn't come back on the next restart.
-  if (!db.prepare("SELECT 1 FROM settings WHERE key = 'default_photos_v1'").get()) {
-    const fill = db.prepare("UPDATE items SET image = ? WHERE name = ? AND image = ''");
-    db.transaction(() => {
-      for (const [name, src] of Object.entries(DISH_PHOTOS)) fill.run(src, name);
-      db.prepare("INSERT INTO settings (key, value) VALUES ('default_photos_v1', '1')").run();
-    })();
+  await seedCatering(store);
+}
+
+async function connect(): Promise<Store> {
+  if (!g.__romeMongo) {
+    g.__romeMongo = (async () => {
+      const uri = process.env.MONGODB_URI;
+      if (!uri) throw new Error('MONGODB_URI is not set. Add it to .env.local.');
+      const client = new MongoClient(uri);
+      await client.connect();
+      const db = client.db();
+      const store: Store = {
+        client,
+        db,
+        categories: db.collection('categories'),
+        items: db.collection('items'),
+        orders: db.collection('orders'),
+        settings: db.collection('settings'),
+        counters: db.collection('counters'),
+        cateringPackages: db.collection('catering_packages'),
+        cateringRequests: db.collection('catering_requests'),
+        secret: '',
+      };
+      await store.categories.createIndex({ id: 1 }, { unique: true });
+      await store.items.createIndex({ id: 1 }, { unique: true });
+      await store.items.createIndex({ category_id: 1, sort: 1 });
+      await store.orders.createIndex({ id: 1 }, { unique: true });
+      await store.orders.createIndex({ code: 1 }, { unique: true });
+      await store.orders.createIndex({ status: 1, id: -1 });
+      await store.orders.createIndex({ created_at: 1 });
+      await store.cateringPackages.createIndex({ id: 1 }, { unique: true });
+      await store.cateringPackages.createIndex({ sort: 1 });
+      await store.cateringRequests.createIndex({ id: 1 }, { unique: true });
+      await store.cateringRequests.createIndex({ code: 1 }, { unique: true });
+      await store.cateringRequests.createIndex({ status: 1, id: -1 });
+      await seed(store);
+      return store;
+    })().catch((err) => {
+      g.__romeMongo = undefined;
+      throw err;
+    });
   }
-  return db;
+  return g.__romeMongo;
 }
 
-// One connection per server process, opened on first use (never at build time);
-// survives Next.js hot reloads in dev.
-const g = globalThis as unknown as { __romeDb?: Database.Database };
-const conn = () => g.__romeDb ?? (g.__romeDb = open());
-export const db = new Proxy({} as Database.Database, {
-  get(_, key) {
-    const real = conn();
-    const v = Reflect.get(real, key, real);
-    return typeof v === 'function' ? v.bind(real) : v;
-  },
-});
-
-/* ---------- queries ---------- */
-
-type ItemRow = Omit<Item, 'available' | 'featured'> & { available: 0 | 1; featured: 0 | 1 };
-
-export function getMenu(): Category[] {
-  const cats = db.prepare('SELECT * FROM categories ORDER BY sort, id').all() as Omit<Category, 'items'>[];
-  const items = (db.prepare('SELECT * FROM items ORDER BY sort, id').all() as ItemRow[]).map(toItem);
-  return cats.map((c) => ({ ...c, items: items.filter((i) => i.category_id === c.id) }));
+function toItem(doc: ItemDoc): Item {
+  return {
+    id: doc.id,
+    category_id: doc.category_id,
+    name: doc.name,
+    name_am: doc.name_am,
+    description: doc.description ?? '',
+    price: doc.price,
+    available: !!doc.available,
+    featured: !!doc.featured,
+    image: doc.image ?? '',
+    sort: doc.sort,
+  };
 }
 
-export function toItem(row: ItemRow): Item {
-  return { ...row, available: !!row.available, featured: !!row.featured };
+export async function getMenu(): Promise<Category[]> {
+  const { categories, items } = await connect();
+  const cats = await categories.find().sort({ sort: 1, id: 1 }).toArray();
+  const allItems = (await items.find().sort({ sort: 1, id: 1 }).toArray()).map(toItem);
+  return cats.map((c) => ({
+    id: c.id,
+    name: c.name,
+    name_am: c.name_am,
+    sort: c.sort,
+    items: allItems.filter((i) => i.category_id === c.id),
+  }));
 }
 
-export function getItem(id: number): Item | null {
-  const row = db.prepare('SELECT * FROM items WHERE id = ?').get(id) as ItemRow | undefined;
+export async function getItem(id: number): Promise<Item | null> {
+  const { items } = await connect();
+  const row = await items.findOne({ id });
   return row ? toItem(row) : null;
 }
 
-export function getOrder(by: 'id' | 'code', value: number | string): Order | null {
-  const order = db.prepare(`SELECT * FROM orders WHERE ${by} = ?`).get(value) as Order | undefined;
+export async function categoryExists(id: number): Promise<boolean> {
+  const { categories } = await connect();
+  return !!(await categories.findOne({ id }, { projection: { id: 1 } }));
+}
+
+export async function getOrder(by: 'id' | 'code', value: number | string): Promise<Order | null> {
+  const { orders, items } = await connect();
+  const order = by === 'id' ? await orders.findOne({ id: Number(value) }) : await orders.findOne({ code: String(value) });
   if (!order) return null;
-  order.items = db
-    .prepare(`SELECT oi.item_id, oi.name, oi.price, oi.qty, COALESCE(i.image, '') AS image
-              FROM order_items oi LEFT JOIN items i ON i.id = oi.item_id
-              WHERE oi.order_id = ? ORDER BY oi.id`)
-    .all(order.id) as Order['items'];
-  return order;
+
+  const ids = [...new Set(order.items.map((l) => l.item_id).filter((x): x is number => x != null))];
+  const imgs = new Map<number, string>();
+  if (ids.length) {
+    const rows = await items.find({ id: { $in: ids } }, { projection: { id: 1, image: 1 } }).toArray();
+    for (const r of rows) imgs.set(r.id, r.image ?? '');
+  }
+
+  return {
+    ...order,
+    items: order.items.map((l) => ({
+      ...l,
+      image: l.item_id != null ? imgs.get(l.item_id) ?? '' : '',
+    })),
+  };
 }
 
-function rawSettings(): Record<string, string> {
-  const rows = db.prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[];
-  return Object.fromEntries(rows.map((r) => [r.key, r.value]));
-}
-
-export function getSettings(): ShopSettings {
-  const s = rawSettings();
+export async function getSettings(): Promise<ShopSettings> {
+  const { settings } = await connect();
+  const doc = await settings.findOne({ _id: 'shop' });
+  const s = { ...DEFAULT_SETTINGS, ...(doc?.values ?? {}) };
   return {
     is_open: s.is_open === '1',
     delivery_fee: Number(s.delivery_fee),
@@ -211,10 +327,391 @@ export function getSettings(): ShopSettings {
   };
 }
 
-export function setSetting(key: string, value: string) {
-  db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(value, key);
+export async function setSetting(key: string, value: string) {
+  const { settings } = await connect();
+  await settings.updateOne({ _id: 'shop' }, { $set: { [`values.${key}`]: value } }, { upsert: true });
 }
 
-export function getSecret(): string {
-  return rawSettings().secret;
+export async function getSecret(): Promise<string> {
+  const store = await connect();
+  return store.secret;
+}
+
+export async function createCategory(name: string, name_am: string): Promise<Category> {
+  const { categories, counters } = await connect();
+  const top = await categories.find().sort({ sort: -1 }).limit(1).next();
+  const sort = (top?.sort ?? 0) + 1;
+  const id = await nextId(counters, 'categories');
+  const doc: CategoryDoc = { id, name, name_am, sort };
+  await categories.insertOne(doc);
+  return { ...doc, items: [] };
+}
+
+export async function createItem(input: {
+  category_id: number;
+  name: string;
+  name_am: string;
+  description: string;
+  price: number;
+}): Promise<Item> {
+  const { items, counters } = await connect();
+  const top = await items.find({ category_id: input.category_id }).sort({ sort: -1 }).limit(1).next();
+  const sort = (top?.sort ?? 0) + 1;
+  const id = await nextId(counters, 'items');
+  const doc: ItemDoc = {
+    id,
+    category_id: input.category_id,
+    name: input.name,
+    name_am: input.name_am,
+    description: input.description,
+    price: input.price,
+    available: true,
+    featured: false,
+    image: '',
+    sort,
+  };
+  await items.insertOne(doc);
+  return toItem(doc);
+}
+
+export async function updateItem(
+  id: number,
+  next: {
+    name: string;
+    name_am: string;
+    description: string;
+    price: number;
+    available: boolean;
+    featured: boolean;
+    category_id: number;
+  }
+): Promise<Item | null> {
+  const { items } = await connect();
+  await items.updateOne(
+    { id },
+    {
+      $set: {
+        name: next.name,
+        name_am: next.name_am,
+        description: next.description,
+        price: next.price,
+        available: next.available,
+        featured: next.featured,
+        category_id: next.category_id,
+      },
+    }
+  );
+  return getItem(id);
+}
+
+export async function deleteItem(id: number): Promise<void> {
+  const { items } = await connect();
+  await items.deleteOne({ id });
+}
+
+export async function setItemImage(id: number, image: string): Promise<Item | null> {
+  const { items } = await connect();
+  await items.updateOne({ id }, { $set: { image } });
+  return getItem(id);
+}
+
+export async function createOrder(input: {
+  code: string;
+  customer_name: string;
+  phone: string;
+  area: string;
+  landmark: string;
+  lat: number | null;
+  lng: number | null;
+  notes: string;
+  payment: 'cash' | 'telebirr';
+  subtotal: number;
+  delivery_fee: number;
+  lines: { id: number; name: string; price: number; qty: number }[];
+}): Promise<number> {
+  const { orders, counters } = await connect();
+  const id = await nextId(counters, 'orders');
+  const now = utcNow();
+  const doc: OrderDoc = {
+    id,
+    code: input.code,
+    customer_name: input.customer_name,
+    phone: input.phone,
+    area: input.area,
+    landmark: input.landmark,
+    lat: input.lat,
+    lng: input.lng,
+    notes: input.notes,
+    payment: input.payment,
+    subtotal: input.subtotal,
+    delivery_fee: input.delivery_fee,
+    total: input.subtotal + input.delivery_fee,
+    status: 'new',
+    cancel_reason: '',
+    created_at: now,
+    updated_at: now,
+    items: input.lines.map((l) => ({ item_id: l.id, name: l.name, price: l.price, qty: l.qty })),
+  };
+  await orders.insertOne(doc);
+  return id;
+}
+
+export async function listOrderIds(scope: 'active' | 'history'): Promise<number[]> {
+  const { orders } = await connect();
+  const filter =
+    scope === 'history'
+      ? { status: { $in: ['delivered', 'cancelled'] as OrderStatus[] } }
+      : { status: { $in: ['new', 'preparing', 'on_the_way'] as OrderStatus[] } };
+  const cursor = orders.find(filter, { projection: { id: 1 } }).sort({ id: -1 });
+  if (scope === 'history') cursor.limit(100);
+  const rows = await cursor.toArray();
+  return rows.map((r) => r.id);
+}
+
+export async function updateOrderStatus(
+  id: number,
+  status: OrderStatus,
+  cancel_reason: string
+): Promise<boolean> {
+  const { orders } = await connect();
+  const r = await orders.updateOne(
+    { id },
+    { $set: { status, cancel_reason, updated_at: utcNow() } }
+  );
+  return r.matchedCount > 0;
+}
+
+/** All dates are Addis Ababa time (UTC+3). */
+function addisDay(isoLike: string): string {
+  const d = new Date(isoLike.includes('T') ? isoLike : isoLike.replace(' ', 'T') + 'Z');
+  const shifted = new Date(d.getTime() + 3 * 3600_000);
+  return shifted.toISOString().slice(0, 10);
+}
+
+function addisToday(): string {
+  return addisDay(new Date().toISOString());
+}
+
+function addisDaysAgo(n: number): string {
+  const d = new Date(Date.now() + 3 * 3600_000 - n * 86400_000);
+  return d.toISOString().slice(0, 10);
+}
+
+export async function getStats() {
+  const { orders } = await connect();
+  const today = addisToday();
+  const from = addisDaysAgo(6);
+
+  // Widen a bit for timezone edge cases, then filter by Addis day.
+  const allRecent = await orders
+    .find({
+      created_at: {
+        $gte: new Date(Date.now() - 8 * 86400_000).toISOString().replace('T', ' ').slice(0, 19),
+      },
+    })
+    .toArray();
+
+  const todayOrders = allRecent.filter((o) => addisDay(o.created_at) === today);
+  const weekOrders = allRecent.filter((o) => addisDay(o.created_at) >= from);
+
+  const todayStats = {
+    orders: todayOrders.length,
+    revenue: todayOrders.filter((o) => o.status === 'delivered').reduce((s, o) => s + o.total, 0),
+    cancelled: todayOrders.filter((o) => o.status === 'cancelled').length,
+  };
+
+  const weekMap = new Map<string, { day: string; orders: number; revenue: number }>();
+  for (let i = 6; i >= 0; i--) {
+    const day = addisDaysAgo(i);
+    weekMap.set(day, { day, orders: 0, revenue: 0 });
+  }
+  for (const o of weekOrders) {
+    const day = addisDay(o.created_at);
+    const bucket = weekMap.get(day);
+    if (!bucket) continue;
+    bucket.orders += 1;
+    if (o.status === 'delivered') bucket.revenue += o.total;
+  }
+
+  const qtyByName = new Map<string, number>();
+  for (const o of weekOrders) {
+    if (o.status === 'cancelled') continue;
+    for (const line of o.items) {
+      qtyByName.set(line.name, (qtyByName.get(line.name) ?? 0) + line.qty);
+    }
+  }
+  const top = [...qtyByName.entries()]
+    .map(([name, qty]) => ({ name, qty }))
+    .sort((a, b) => b.qty - a.qty)
+    .slice(0, 5);
+
+  return { today: todayStats, week: [...weekMap.values()], top };
+}
+
+/* ---------- catering ---------- */
+
+function toPackage(doc: CateringPackageDoc): CateringPackage {
+  return {
+    id: doc.id,
+    name: doc.name,
+    name_am: doc.name_am ?? '',
+    description: doc.description ?? '',
+    serves: doc.serves,
+    price: doc.price,
+    image: doc.image ?? '',
+    available: !!doc.available,
+    sort: doc.sort,
+  };
+}
+
+export async function getCateringPackages(opts?: { availableOnly?: boolean }): Promise<CateringPackage[]> {
+  const { cateringPackages } = await connect();
+  const filter = opts?.availableOnly ? { available: true } : {};
+  const rows = await cateringPackages.find(filter).sort({ sort: 1, id: 1 }).toArray();
+  return rows.map(toPackage);
+}
+
+export async function getCateringPackage(id: number): Promise<CateringPackage | null> {
+  const { cateringPackages } = await connect();
+  const row = await cateringPackages.findOne({ id });
+  return row ? toPackage(row) : null;
+}
+
+export async function createCateringPackage(input: {
+  name: string;
+  name_am: string;
+  description: string;
+  serves: number;
+  price: number;
+  available?: boolean;
+}): Promise<CateringPackage> {
+  const { cateringPackages, counters } = await connect();
+  const top = await cateringPackages.find().sort({ sort: -1 }).limit(1).next();
+  const sort = (top?.sort ?? 0) + 1;
+  const id = await nextId(counters, 'catering_packages');
+  const doc: CateringPackageDoc = {
+    id,
+    name: input.name,
+    name_am: input.name_am,
+    description: input.description,
+    serves: input.serves,
+    price: input.price,
+    image: '',
+    available: input.available !== false,
+    sort,
+  };
+  await cateringPackages.insertOne(doc);
+  return toPackage(doc);
+}
+
+export async function updateCateringPackage(
+  id: number,
+  next: {
+    name: string;
+    name_am: string;
+    description: string;
+    serves: number;
+    price: number;
+    available: boolean;
+  }
+): Promise<CateringPackage | null> {
+  const { cateringPackages } = await connect();
+  await cateringPackages.updateOne(
+    { id },
+    {
+      $set: {
+        name: next.name,
+        name_am: next.name_am,
+        description: next.description,
+        serves: next.serves,
+        price: next.price,
+        available: next.available,
+      },
+    }
+  );
+  return getCateringPackage(id);
+}
+
+export async function deleteCateringPackage(id: number): Promise<void> {
+  const { cateringPackages } = await connect();
+  await cateringPackages.deleteOne({ id });
+}
+
+export async function setCateringPackageImage(id: number, image: string): Promise<CateringPackage | null> {
+  const { cateringPackages } = await connect();
+  await cateringPackages.updateOne({ id }, { $set: { image } });
+  return getCateringPackage(id);
+}
+
+export async function getCateringRequest(by: 'id' | 'code', value: number | string): Promise<CateringRequest | null> {
+  const { cateringRequests } = await connect();
+  const row =
+    by === 'id'
+      ? await cateringRequests.findOne({ id: Number(value) })
+      : await cateringRequests.findOne({ code: String(value) });
+  return row ?? null;
+}
+
+export async function listCateringRequests(scope: 'active' | 'history'): Promise<CateringRequest[]> {
+  const { cateringRequests } = await connect();
+  const filter =
+    scope === 'history'
+      ? { status: { $in: ['done', 'cancelled'] as CateringStatus[] } }
+      : { status: { $in: ['new', 'confirmed'] as CateringStatus[] } };
+  const cursor = cateringRequests.find(filter).sort({ id: -1 });
+  if (scope === 'history') cursor.limit(100);
+  return cursor.toArray();
+}
+
+export async function createCateringRequest(input: {
+  code: string;
+  customer_name: string;
+  phone: string;
+  area: string;
+  people: number;
+  event_date: string;
+  event_time: string;
+  notes: string;
+  payment: 'cash' | 'telebirr';
+  package_id: number | null;
+  package_name: string;
+  package_price: number;
+}): Promise<CateringRequest> {
+  const { cateringRequests, counters } = await connect();
+  const id = await nextId(counters, 'catering_requests');
+  const now = utcNow();
+  const doc: CateringRequestDoc = {
+    id,
+    code: input.code,
+    customer_name: input.customer_name,
+    phone: input.phone,
+    area: input.area,
+    people: input.people,
+    event_date: input.event_date,
+    event_time: input.event_time,
+    notes: input.notes,
+    payment: input.payment,
+    package_id: input.package_id,
+    package_name: input.package_name,
+    package_price: input.package_price,
+    status: 'new',
+    cancel_reason: '',
+    created_at: now,
+    updated_at: now,
+  };
+  await cateringRequests.insertOne(doc);
+  return doc;
+}
+
+export async function updateCateringRequestStatus(
+  id: number,
+  status: CateringStatus,
+  cancel_reason: string
+): Promise<boolean> {
+  const { cateringRequests } = await connect();
+  const r = await cateringRequests.updateOne(
+    { id },
+    { $set: { status, cancel_reason, updated_at: utcNow() } }
+  );
+  return r.matchedCount > 0;
 }

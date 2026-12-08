@@ -26,3 +26,4 @@ export const Check = (p: P) => <Svg {...p} w={2}><path d="M5 12.5l4.5 4.5L19 7.5
 export const Chevron = (p: P) => <Svg {...p} w={2}><path d="M9 6l6 6-6 6" /></Svg>;
 export const Bag = (p: P) => <Svg {...p}><path d="M5 8h14l-1 12H6z" /><path d="M9 8V6a3 3 0 0 1 6 0v2" /></Svg>;
 export const MenuIcon = (p: P) => <Svg {...p} w={1.8}><path d="M5 8h14M5 12h14M5 16h14" /></Svg>;
+export const Tray = (p: P) => <Svg {...p}><path d="M4 14h16l-1.2 5.5a2 2 0 0 1-2 1.5H7.2a2 2 0 0 1-2-1.5z" /><path d="M7 14V9.5A5 5 0 0 1 12 4.5 5 5 0 0 1 17 9.5V14" /><path d="M9.5 10.5h5" /></Svg>;

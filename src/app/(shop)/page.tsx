@@ -3,6 +3,6 @@ import { Landing } from '@/components/shop/landing';
 
 export const dynamic = 'force-dynamic';
 
-export default function Home() {
-  return <Landing categories={getMenu()} settings={getSettings()} />;
+export default async function Home() {
+  return <Landing categories={await getMenu()} settings={await getSettings()} />;
 }

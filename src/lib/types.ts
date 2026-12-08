@@ -65,3 +65,38 @@ export interface ShopSettings {
   hours: string;
   address: string;
 }
+
+export const CATERING_STATUSES = ['new', 'confirmed', 'done', 'cancelled'] as const;
+export type CateringStatus = (typeof CATERING_STATUSES)[number];
+
+export interface CateringPackage {
+  id: number;
+  name: string;
+  name_am: string;
+  description: string;
+  serves: number;
+  price: number;
+  image: string;
+  available: boolean;
+  sort: number;
+}
+
+export interface CateringRequest {
+  id: number;
+  code: string;
+  customer_name: string;
+  phone: string;
+  area: string;
+  people: number;
+  event_date: string;
+  event_time: string;
+  notes: string;
+  payment: Payment;
+  package_id: number | null;
+  package_name: string;
+  package_price: number;
+  status: CateringStatus;
+  cancel_reason: string;
+  created_at: string;
+  updated_at: string;
+}

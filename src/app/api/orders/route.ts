@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { db, getItem, getOrder, getSettings } from '@/lib/db';
+import { createOrder, getItem, getOrder, getSettings } from '@/lib/db';
 import { broadcast, clean, clientIp, fail, normalizePhone, orderCode, rateLimit } from '@/lib/server';
 import type { Item } from '@/lib/types';
 
@@ -7,7 +7,7 @@ export async function POST(req: Request) {
   if (!rateLimit('order:' + clientIp(req), 6, 10 * 60_000)) {
     return fail(429, 'Too many orders from this device. Please call us instead.');
   }
-  const settings = getSettings();
+  const settings = await getSettings();
   if (!settings.is_open) return fail(400, settings.closed_message);
 
   const b = (await req.json().catch(() => ({}))) as Record<string, unknown>;
@@ -30,7 +30,7 @@ export async function POST(req: Request) {
   for (const raw of b.items.slice(0, 50) as { id?: unknown; qty?: unknown }[]) {
     const qty = Math.min(Math.max(parseInt(String(raw?.qty), 10) || 0, 0), 30);
     if (!qty) continue;
-    const item = getItem(Number(raw?.id));
+    const item = await getItem(Number(raw?.id));
     if (!item) return fail(400, 'Something in your order is no longer on the menu.');
     if (!item.available) return fail(400, `Sorry, ${item.name} just sold out.`);
     lines.push({ ...item, qty });
@@ -42,16 +42,21 @@ export async function POST(req: Request) {
 
   const fee = settings.delivery_fee;
   const code = orderCode();
-  const id = db.transaction(() => {
-    const { lastInsertRowid } = db
-      .prepare(`INSERT INTO orders (code, customer_name, phone, area, landmark, lat, lng, notes, payment,
-                subtotal, delivery_fee, total) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(code, name, phone, area, landmark, lat, lng, notes, payment, subtotal, fee, subtotal + fee);
-    const addLine = db.prepare('INSERT INTO order_items (order_id, item_id, name, price, qty) VALUES (?,?,?,?,?)');
-    for (const l of lines) addLine.run(lastInsertRowid, l.id, l.name, l.price, l.qty);
-    return Number(lastInsertRowid);
-  })();
+  const id = await createOrder({
+    code,
+    customer_name: name,
+    phone,
+    area,
+    landmark,
+    lat,
+    lng,
+    notes,
+    payment,
+    subtotal,
+    delivery_fee: fee,
+    lines: lines.map((l) => ({ id: l.id, name: l.name, price: l.price, qty: l.qty })),
+  });
 
-  broadcast('order', getOrder('id', id));
+  broadcast('order', await getOrder('id', id));
   return NextResponse.json({ code, id }, { status: 201 });
 }

@@ -11,7 +11,7 @@ export async function POST(req: Request) {
   if (!safeEqual(String(password ?? ''), adminPassword())) return fail(401, 'Wrong password.');
 
   const res = NextResponse.json({ ok: true });
-  res.cookies.set(ADMIN_COOKIE, makeSessionToken(), {
+  res.cookies.set(ADMIN_COOKIE, await makeSessionToken(), {
     httpOnly: true,
     sameSite: 'strict',
     secure: process.env.NODE_ENV === 'production' && req.url.startsWith('https'),
