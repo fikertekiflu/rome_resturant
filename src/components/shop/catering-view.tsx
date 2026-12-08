@@ -1,11 +1,19 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
-import { Back, Check, Chevron, Phone, Tray } from '@/components/icons';
+import { Back, Bell, Check, Chevron, Phone, Tray } from '@/components/icons';
 import { useToast } from '@/components/toast';
 import { Reveal } from './decor';
+import { askPermission, permission, systemNotify, type Permission } from '@/lib/notify';
 import { api, br, thumb } from '@/lib/format';
-import type { CateringPackage, Payment, ShopSettings } from '@/lib/types';
+import {
+  CATERING_CATEGORIES,
+  CATERING_CATEGORY_LABELS,
+  type CateringCategory,
+  type CateringPackage,
+  type Payment,
+  type ShopSettings,
+} from '@/lib/types';
 
 type Form = {
   name: string;
@@ -76,6 +84,8 @@ export function CateringView({
     e.preventDefault();
     if (selected == null) return toast('Pick a package first.', true);
     setSending(true);
+    // Ask now, while we still have the tap — same pattern as delivery checkout.
+    const allowed = askPermission();
     try {
       const res = await api<{ code: string; id: number }>('/api/catering', {
         method: 'POST',
@@ -88,6 +98,18 @@ export function CateringView({
       const { notes, payment, people, event_date, event_time, ...customer } = form;
       void notes; void payment; void people; void event_date; void event_time;
       localStorage.setItem('rome_customer', JSON.stringify(customer));
+      localStorage.setItem('rome_last_catering', res.code);
+      if ((await allowed) === 'granted') {
+        systemNotify({
+          title: `Catering #${res.id} received`,
+          body: pkg
+            ? `${pkg.name} · ${form.people} people · ${form.event_date}. We’ll call to confirm.`
+            : `Custom request · ${form.people} people · ${form.event_date}. We’ll call to confirm.`,
+          url: '/catering',
+          tag: `catering-${res.code}`,
+          renotify: true,
+        });
+      }
       setDone(res);
       window.scrollTo({ top: 0 });
     } catch (err) {
@@ -122,6 +144,7 @@ export function CateringView({
               </div>
             )}
           </div>
+          <NotifyPrompt />
           <div className="mt-8 flex flex-col gap-2.5">
             {settings.phone && (
               <a href={`tel:${settings.phone}`} className="btn btn-green h-14 rounded-full text-base">
@@ -277,16 +300,29 @@ function Browse({
   settings: ShopSettings;
   onChoose: (id: number | 'custom') => void;
 }) {
+  const [filter, setFilter] = useState<'all' | CateringCategory>('all');
+
+  const sections = useMemo(() => {
+    return CATERING_CATEGORIES.map((cat) => ({
+      cat,
+      items: packages.filter((p) => p.category === cat),
+    })).filter((s) => s.items.length > 0);
+  }, [packages]);
+
+  const shown = filter === 'all' ? sections : sections.filter((s) => s.cat === filter);
+
   return (
     <div className="mx-auto max-w-[960px] px-4 pb-16 pt-7 sm:px-6 md:px-8 md:pt-10">
-      {/* how it works — compact on mobile */}
-      <section className="mb-8 grid grid-cols-3 gap-2 sm:mb-10 sm:gap-4">
+      <section className="mb-7 grid grid-cols-3 gap-2 sm:mb-9 sm:gap-4">
         {[
           ['01', 'Choose', 'A tray or custom'],
           ['02', 'Tell us', 'Date & people'],
           ['03', 'We call', 'Confirm & cook'],
         ].map(([n, title, sub]) => (
-          <div key={n} className="rounded-[18px] border border-line-soft bg-card px-3 py-3.5 text-center sm:px-4 sm:py-4 sm:text-left">
+          <div
+            key={n}
+            className="rounded-[18px] border border-line-soft bg-card px-3 py-3.5 text-center sm:px-4 sm:py-4 sm:text-left"
+          >
             <p className="text-[11px] font-semibold tabular-nums tracking-[.14em] text-mustard">{n}</p>
             <p className="mt-1 text-[14px] font-bold tracking-[-.02em] sm:text-[15px]">{title}</p>
             <p className="mt-0.5 hidden text-[12px] leading-snug text-muted sm:block">{sub}</p>
@@ -294,7 +330,7 @@ function Browse({
         ))}
       </section>
 
-      <div className="mb-4 flex items-end justify-between gap-3">
+      <div className="mb-3 flex items-end justify-between gap-3">
         <div>
           <p className="font-script text-[26px] leading-none text-green sm:text-[30px]">Packages</p>
           <h2 className="mt-1 text-[22px] font-bold tracking-[-.03em] sm:text-[26px]">Pick a tray</h2>
@@ -302,24 +338,63 @@ function Browse({
         <span className="pb-1 text-[12px] text-muted sm:text-[13px]">{packages.length} options</span>
       </div>
 
+      {packages.length > 0 && (
+        <nav className="no-scrollbar sticky top-0 z-10 -mx-4 mb-5 flex gap-2 overflow-x-auto bg-paper/90 px-4 py-3 backdrop-blur-md sm:static sm:mx-0 sm:px-0 sm:py-0 sm:pb-1">
+          <Chip on={filter === 'all'} onClick={() => setFilter('all')} label="All" />
+          {CATERING_CATEGORIES.map((cat) => {
+            const n = packages.filter((p) => p.category === cat).length;
+            if (!n) return null;
+            const label = CATERING_CATEGORY_LABELS[cat];
+            return (
+              <Chip
+                key={cat}
+                on={filter === cat}
+                onClick={() => setFilter(cat)}
+                label={label.en}
+                am={label.am}
+              />
+            );
+          })}
+        </nav>
+      )}
+
       {packages.length === 0 ? (
         <p className="mb-4 rounded-[22px] border border-dashed border-line bg-card px-5 py-10 text-center text-muted">
           No packages listed yet — send a custom request.
         </p>
+      ) : shown.length === 0 ? (
+        <p className="mb-4 rounded-[22px] border border-line bg-card px-5 py-10 text-center text-muted">
+          Nothing in this category yet.
+        </p>
       ) : (
-        <div className="grid gap-3 sm:grid-cols-2 sm:gap-4">
-          {packages.map((p, i) => (
-            <Reveal key={p.id} delay={(i % 2) * 70}>
-              <PackageCard pkg={p} onSelect={() => onChoose(p.id)} />
-            </Reveal>
-          ))}
-        </div>
+        shown.map(({ cat, items }) => (
+          <section key={cat} className="mb-8">
+            {filter === 'all' && (
+              <div className="mb-3 flex items-baseline justify-between gap-3">
+                <h3 className="text-[18px] font-bold tracking-[-.02em]">
+                  {CATERING_CATEGORY_LABELS[cat].en}
+                  <span className="ml-2 font-ethiopic text-[14px] font-normal text-muted">
+                    {CATERING_CATEGORY_LABELS[cat].am}
+                  </span>
+                </h3>
+                <span className="text-[12px] text-muted">{items.length}</span>
+              </div>
+            )}
+            <div className="grid gap-3 sm:grid-cols-2 sm:gap-4">
+              {items.map((p, i) => (
+                <Reveal key={p.id} delay={(i % 2) * 70}>
+                  <PackageCard pkg={p} onSelect={() => onChoose(p.id)} />
+                </Reveal>
+              ))}
+            </div>
+          </section>
+        ))
       )}
 
       <button
         type="button"
         onClick={() => onChoose('custom')}
-        className="group mt-3 flex w-full items-center gap-4 rounded-[22px] border border-dashed border-line bg-card p-4 text-left transition hover:border-ink/25 sm:mt-4 sm:p-5"
+        className="group mt-1 flex w-full items-center gap-4 rounded-[22px] border border-dashed border-line bg-card p-4 text-left transition hover:border-ink/25 sm:p-5"
       >
         <span className="grid size-14 shrink-0 place-items-center rounded-[16px] bg-paper-2 text-green sm:size-16">
           <Tray className="size-6" />
@@ -327,7 +402,7 @@ function Browse({
         <span className="min-w-0 flex-1">
           <span className="block text-[16px] font-bold tracking-[-.02em] sm:text-[18px]">Custom request</span>
           <span className="mt-0.5 block text-[13px] leading-snug text-ink-2 sm:text-[14px]">
-            Your headcount, fasting or feast — we’ll shape the tray with you.
+            Fasting, non-fasting or a mix — tell us what you need.
           </span>
         </span>
         <Chevron className="size-4 shrink-0 text-muted transition group-hover:translate-x-0.5 group-hover:text-ink" />
@@ -345,7 +420,33 @@ function Browse({
   );
 }
 
+function Chip({
+  on,
+  onClick,
+  label,
+  am,
+}: {
+  on: boolean;
+  onClick: () => void;
+  label: string;
+  am?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`shrink-0 whitespace-nowrap rounded-full px-4 py-2 text-sm font-medium transition ${
+        on ? 'bg-ink text-paper' : 'border border-line bg-card text-ink-2'
+      }`}
+    >
+      {label}
+      {am && <span className={`ml-1.5 font-ethiopic text-[12px] ${on ? 'text-paper/70' : 'text-muted'}`}>{am}</span>}
+    </button>
+  );
+}
+
 function PackageCard({ pkg: p, onSelect }: { pkg: CateringPackage; onSelect: () => void }) {
+  const cat = CATERING_CATEGORY_LABELS[p.category];
   return (
     <button
       type="button"
@@ -366,15 +467,22 @@ function PackageCard({ pkg: p, onSelect }: { pkg: CateringPackage; onSelect: () 
             <Tray className="size-7" />
           </div>
         )}
-        <span className="absolute left-2.5 top-2.5 rounded-full bg-card/92 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-ink backdrop-blur sm:left-3 sm:top-3 sm:px-2.5 sm:py-1 sm:text-[11px]">
-          ~{p.serves} people
+        <span
+          className={`absolute left-2.5 top-2.5 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider backdrop-blur sm:left-3 sm:top-3 sm:px-2.5 sm:py-1 sm:text-[11px] ${
+            p.category === 'fasting' ? 'bg-green-soft text-green' : 'bg-card/92 text-ink'
+          }`}
+        >
+          {cat.en}
         </span>
       </div>
       <div className="flex min-w-0 flex-1 flex-col justify-center py-1 pr-1 sm:p-5">
         <h3 className="text-[15px] font-bold leading-snug tracking-[-.015em] transition-colors group-hover:text-green sm:text-[17px]">
           {p.name}
         </h3>
-        {p.name_am && <p className="mt-0.5 font-ethiopic text-[12px] text-muted sm:text-[13px]">{p.name_am}</p>}
+        <p className="mt-0.5 flex flex-wrap items-center gap-2 text-[12px] text-muted sm:text-[13px]">
+          {p.name_am && <span className="font-ethiopic">{p.name_am}</span>}
+          <span>~{p.serves} people</span>
+        </p>
         {p.description && (
           <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-ink-2 sm:text-[13px]">{p.description}</p>
         )}
@@ -388,6 +496,33 @@ function PackageCard({ pkg: p, onSelect }: { pkg: CateringPackage; onSelect: () 
           </span>
         </div>
       </div>
+    </button>
+  );
+}
+
+function NotifyPrompt() {
+  const [perm, setPerm] = useState<Permission>('unsupported');
+  useEffect(() => setPerm(permission()), []);
+  if (perm === 'unsupported' || perm === 'denied') return null;
+  if (perm === 'granted') {
+    return (
+      <p className="mt-5 flex items-center justify-center gap-2 text-sm text-green">
+        <Bell className="size-4" /> Notifications on — we’ll ping this phone when useful.
+      </p>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={async () => setPerm(await askPermission())}
+      className="mt-5 flex w-full items-center gap-3 rounded-[12px] border border-line bg-card px-4 py-3.5 text-left"
+    >
+      <Bell className="size-5 shrink-0 text-green" />
+      <span className="flex-1">
+        <span className="block font-medium">Notify me</span>
+        <span className="block text-sm text-muted">Get a message when the kitchen confirms your tray.</span>
+      </span>
+      <span className="text-sm font-semibold text-green">Turn on</span>
     </button>
   );
 }

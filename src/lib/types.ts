@@ -69,11 +69,21 @@ export interface ShopSettings {
 export const CATERING_STATUSES = ['new', 'confirmed', 'done', 'cancelled'] as const;
 export type CateringStatus = (typeof CATERING_STATUSES)[number];
 
+export const CATERING_CATEGORIES = ['fasting', 'non_fasting', 'mixed'] as const;
+export type CateringCategory = (typeof CATERING_CATEGORIES)[number];
+
+export const CATERING_CATEGORY_LABELS: Record<CateringCategory, { en: string; am: string }> = {
+  fasting: { en: 'Fasting', am: 'ጾም' },
+  non_fasting: { en: 'Non-fasting', am: 'የፍስግ' },
+  mixed: { en: 'Mixed', am: 'ድብልቅ' },
+};
+
 export interface CateringPackage {
   id: number;
   name: string;
   name_am: string;
   description: string;
+  category: CateringCategory;
   serves: number;
   price: number;
   image: string;

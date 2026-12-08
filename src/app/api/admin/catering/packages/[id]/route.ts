@@ -8,6 +8,7 @@ import {
   updateCateringPackage,
 } from '@/lib/db';
 import { clean, fail, guard } from '@/lib/server';
+import { CATERING_CATEGORIES, type CateringCategory } from '@/lib/types';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -19,10 +20,15 @@ export async function PATCH(req: Request, { params }: Ctx) {
   if (!pkg) return fail(404, 'Package not found.');
 
   const b = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+  const category =
+    b.category !== undefined && CATERING_CATEGORIES.includes(b.category as CateringCategory)
+      ? (b.category as CateringCategory)
+      : pkg.category;
   const next = {
     name: b.name !== undefined ? clean(b.name, 80) : pkg.name,
     name_am: b.name_am !== undefined ? clean(b.name_am, 80) : pkg.name_am,
     description: b.description !== undefined ? clean(b.description, 300) : pkg.description,
+    category,
     price: b.price !== undefined ? parseInt(String(b.price), 10) : pkg.price,
     serves: b.serves !== undefined ? parseInt(String(b.serves), 10) : pkg.serves,
     available: b.available !== undefined ? !!b.available : pkg.available,

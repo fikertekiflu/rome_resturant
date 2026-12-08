@@ -8,7 +8,14 @@ import { PageHead } from './shell';
 import { useLive } from './live';
 import { Switch } from './menu-editor';
 import { api, br, clock, minutesAgo, prettyPhone, thumb } from '@/lib/format';
-import type { CateringPackage, CateringRequest, CateringStatus } from '@/lib/types';
+import {
+  CATERING_CATEGORIES,
+  CATERING_CATEGORY_LABELS,
+  type CateringCategory,
+  type CateringPackage,
+  type CateringRequest,
+  type CateringStatus,
+} from '@/lib/types';
 
 type View = 'requests' | 'packages';
 type ReqTab = 'new' | 'confirmed' | 'done';
@@ -23,6 +30,7 @@ type Draft = {
   name: string;
   name_am: string;
   description: string;
+  category: CateringCategory;
   serves: string;
   price: string;
   image: string;
@@ -94,6 +102,7 @@ export function CateringBoard() {
                     name: '',
                     name_am: '',
                     description: '',
+                    category: 'non_fasting',
                     serves: '10',
                     price: '',
                     image: '',
@@ -189,6 +198,7 @@ export function CateringBoard() {
               name: p.name,
               name_am: p.name_am,
               description: p.description,
+              category: p.category,
               serves: String(p.serves),
               price: String(p.price),
               image: p.image,
@@ -400,6 +410,11 @@ function PackagesPanel({
   onEdit: (p: CateringPackage) => void;
   onToggle: (p: CateringPackage) => void;
 }) {
+  const groups = CATERING_CATEGORIES.map((cat) => ({
+    cat,
+    items: (packages ?? []).filter((p) => p.category === cat),
+  })).filter((g) => g.items.length);
+
   return (
     <div className="mx-auto max-w-3xl px-5 pt-4">
       {!packages && <p className="py-16 text-center text-muted">Loading…</p>}
@@ -409,38 +424,47 @@ function PackagesPanel({
           Add an agelgel tray customers can request.
         </div>
       )}
-      <div className="space-y-2.5">
-        {packages?.map((p) => (
-          <div
-            key={p.id}
-            className="flex items-center gap-3 rounded-[16px] border border-line-soft bg-card p-2.5"
-          >
-            <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => onEdit(p)}>
-              {p.image ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={thumb(p.image, 80)}
-                  alt=""
-                  className={`size-14 shrink-0 rounded-[12px] object-cover ${p.available ? '' : 'opacity-50 grayscale'}`}
-                />
-              ) : (
-                <span className="grid size-14 shrink-0 place-items-center rounded-[12px] border border-dashed border-line text-muted">
-                  <Camera className="size-[18px]" />
-                </span>
-              )}
-              <span className="min-w-0">
-                <span className={`block truncate font-medium ${p.available ? '' : 'text-muted line-through'}`}>
-                  {p.name}
-                </span>
-                <span className="text-sm tabular-nums text-muted">
-                  {br(p.price)} · ~{p.serves} people
-                </span>
-              </span>
-            </button>
-            <Switch on={p.available} onChange={() => onToggle(p)} label={`${p.name} available`} />
+      {groups.map(({ cat, items }) => (
+        <section key={cat} className="mb-6">
+          <h2 className="mb-2.5 flex items-baseline gap-2 font-serif text-lg font-medium">
+            {CATERING_CATEGORY_LABELS[cat].en}
+            <span className="font-ethiopic text-sm font-normal text-muted">{CATERING_CATEGORY_LABELS[cat].am}</span>
+            <span className="ml-auto text-xs font-sans font-normal text-muted">{items.length}</span>
+          </h2>
+          <div className="space-y-2.5">
+            {items.map((p) => (
+              <div
+                key={p.id}
+                className="flex items-center gap-3 rounded-[16px] border border-line-soft bg-card p-2.5"
+              >
+                <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => onEdit(p)}>
+                  {p.image ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={thumb(p.image, 80)}
+                      alt=""
+                      className={`size-14 shrink-0 rounded-[12px] object-cover ${p.available ? '' : 'opacity-50 grayscale'}`}
+                    />
+                  ) : (
+                    <span className="grid size-14 shrink-0 place-items-center rounded-[12px] border border-dashed border-line text-muted">
+                      <Camera className="size-[18px]" />
+                    </span>
+                  )}
+                  <span className="min-w-0">
+                    <span className={`block truncate font-medium ${p.available ? '' : 'text-muted line-through'}`}>
+                      {p.name}
+                    </span>
+                    <span className="text-sm tabular-nums text-muted">
+                      {br(p.price)} · ~{p.serves} people
+                    </span>
+                  </span>
+                </button>
+                <Switch on={p.available} onChange={() => onToggle(p)} label={`${p.name} available`} />
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
+        </section>
+      ))}
     </div>
   );
 }
@@ -486,6 +510,7 @@ function PackageSheet({
         name: d.name,
         name_am: d.name_am,
         description: d.description,
+        category: d.category,
         price: d.price,
         serves: d.serves,
         available: d.available,
@@ -575,6 +600,20 @@ function PackageSheet({
         <label className="mb-3.5 block">
           <span className="label">Name in Amharic</span>
           <input className="input font-ethiopic" value={d.name_am} onChange={(e) => setD({ ...d, name_am: e.target.value })} />
+        </label>
+        <label className="mb-3.5 block">
+          <span className="label">Category</span>
+          <select
+            className="input"
+            value={d.category}
+            onChange={(e) => setD({ ...d, category: e.target.value as CateringCategory })}
+          >
+            {CATERING_CATEGORIES.map((cat) => (
+              <option key={cat} value={cat}>
+                {CATERING_CATEGORY_LABELS[cat].en} ({CATERING_CATEGORY_LABELS[cat].am})
+              </option>
+            ))}
+          </select>
         </label>
         <div className="grid grid-cols-2 gap-3">
           <label className="mb-3.5 block">

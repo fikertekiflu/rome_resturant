@@ -7,6 +7,7 @@ import menuData from './menu-data';
 import DISH_PHOTOS from './dish-photos';
 import type {
   Category,
+  CateringCategory,
   CateringPackage,
   CateringRequest,
   CateringStatus,
@@ -16,6 +17,7 @@ import type {
   OrderStatus,
   ShopSettings,
 } from './types';
+import { CATERING_CATEGORIES } from './types';
 
 /**
  * Uploaded photos still live on disk. MongoDB holds menu/orders/settings.
@@ -88,6 +90,7 @@ const SEED_CATERING: Omit<CateringPackage, 'id' | 'sort' | 'available' | 'image'
     name: 'Agelgel for 10',
     name_am: 'አገልግል ለ 10',
     description: 'Traditional tray for a small gathering — injera with tibs, shiro and salad.',
+    category: 'non_fasting',
     serves: 10,
     price: 4500,
   },
@@ -95,6 +98,7 @@ const SEED_CATERING: Omit<CateringPackage, 'id' | 'sort' | 'available' | 'image'
     name: 'Agelgel for 20',
     name_am: 'አገልግል ለ 20',
     description: 'Family celebration tray — mixed meats, fasting sides and fresh salad.',
+    category: 'non_fasting',
     serves: 20,
     price: 8500,
   },
@@ -102,6 +106,7 @@ const SEED_CATERING: Omit<CateringPackage, 'id' | 'sort' | 'available' | 'image'
     name: 'Agelgel for 50',
     name_am: 'አገልግል ለ 50',
     description: 'Large event catering — multiple trays, traditional and fasting options.',
+    category: 'mixed',
     serves: 50,
     price: 20000,
   },
@@ -109,10 +114,21 @@ const SEED_CATERING: Omit<CateringPackage, 'id' | 'sort' | 'available' | 'image'
     name: 'Fasting Agelgel for 15',
     name_am: 'የጾም አገልግል ለ 15',
     description: 'Beyaynet-style fasting tray with shiro, gomen, salad and injera.',
+    category: 'fasting',
     serves: 15,
     price: 5200,
   },
 ];
+
+function guessCateringCategory(name: string): CateringCategory {
+  if (/fasting|ጾም/i.test(name)) return 'fasting';
+  if (/mix|mixed|ድብልቅ/i.test(name)) return 'mixed';
+  return 'non_fasting';
+}
+
+function normalizeCategory(raw: unknown): CateringCategory {
+  return CATERING_CATEGORIES.includes(raw as CateringCategory) ? (raw as CateringCategory) : 'non_fasting';
+}
 
 const g = globalThis as unknown as { __romeMongo?: Promise<Store> };
 
@@ -129,28 +145,42 @@ async function nextId(counters: Collection<CounterDoc>, name: string): Promise<n
   return doc!.seq;
 }
 
+async function ensureCateringCategories(store: Store) {
+  const { cateringPackages } = store;
+  const rows = await cateringPackages
+    .find({ category: { $nin: [...CATERING_CATEGORIES] } })
+    .toArray();
+  for (const row of rows) {
+    await cateringPackages.updateOne(
+      { id: row.id },
+      { $set: { category: guessCateringCategory(row.name) } }
+    );
+  }
+}
+
 async function seedCatering(store: Store) {
   const { cateringPackages, counters, settings } = store;
   const n = await cateringPackages.countDocuments();
-  if (n > 0) return;
-
-  const fallbacks = [
-    DISH_PHOTOS['Tibs'] || DISH_PHOTOS['Special Combo'] || '',
-    DISH_PHOTOS['Special Combo'] || DISH_PHOTOS['Tibs'] || '',
-    DISH_PHOTOS['Full Injera'] || DISH_PHOTOS['Beyaynet'] || '',
-    DISH_PHOTOS['Beyaynet'] || DISH_PHOTOS['Fasting Combo'] || '',
-  ];
-  const docs: CateringPackageDoc[] = SEED_CATERING.map((p, i) => ({
-    id: i + 1,
-    ...p,
-    image: fallbacks[i] || '',
-    available: true,
-    sort: i,
-  }));
-  await cateringPackages.insertMany(docs);
-  await counters.updateOne({ _id: 'catering_packages' }, { $set: { seq: docs.length } }, { upsert: true });
-  await counters.updateOne({ _id: 'catering_requests' }, { $setOnInsert: { seq: 0 } }, { upsert: true });
-  await settings.updateOne({ _id: 'shop' }, { $set: { 'values.catering_seed_v1': '1' } });
+  if (n === 0) {
+    const fallbacks = [
+      DISH_PHOTOS['Tibs'] || DISH_PHOTOS['Special Combo'] || '',
+      DISH_PHOTOS['Special Combo'] || DISH_PHOTOS['Tibs'] || '',
+      DISH_PHOTOS['Full Injera'] || DISH_PHOTOS['Beyaynet'] || '',
+      DISH_PHOTOS['Beyaynet'] || DISH_PHOTOS['Fasting Combo'] || '',
+    ];
+    const docs: CateringPackageDoc[] = SEED_CATERING.map((p, i) => ({
+      id: i + 1,
+      ...p,
+      image: fallbacks[i] || '',
+      available: true,
+      sort: i,
+    }));
+    await cateringPackages.insertMany(docs);
+    await counters.updateOne({ _id: 'catering_packages' }, { $set: { seq: docs.length } }, { upsert: true });
+    await counters.updateOne({ _id: 'catering_requests' }, { $setOnInsert: { seq: 0 } }, { upsert: true });
+    await settings.updateOne({ _id: 'shop' }, { $set: { 'values.catering_seed_v1': '1' } });
+  }
+  await ensureCateringCategories(store);
 }
 
 async function seed(store: Store) {
@@ -238,6 +268,7 @@ async function connect(): Promise<Store> {
       await store.orders.createIndex({ created_at: 1 });
       await store.cateringPackages.createIndex({ id: 1 }, { unique: true });
       await store.cateringPackages.createIndex({ sort: 1 });
+      await store.cateringPackages.createIndex({ category: 1, sort: 1 });
       await store.cateringRequests.createIndex({ id: 1 }, { unique: true });
       await store.cateringRequests.createIndex({ code: 1 }, { unique: true });
       await store.cateringRequests.createIndex({ status: 1, id: -1 });
@@ -556,6 +587,7 @@ function toPackage(doc: CateringPackageDoc): CateringPackage {
     name: doc.name,
     name_am: doc.name_am ?? '',
     description: doc.description ?? '',
+    category: normalizeCategory(doc.category),
     serves: doc.serves,
     price: doc.price,
     image: doc.image ?? '',
@@ -581,6 +613,7 @@ export async function createCateringPackage(input: {
   name: string;
   name_am: string;
   description: string;
+  category: CateringCategory;
   serves: number;
   price: number;
   available?: boolean;
@@ -594,6 +627,7 @@ export async function createCateringPackage(input: {
     name: input.name,
     name_am: input.name_am,
     description: input.description,
+    category: normalizeCategory(input.category),
     serves: input.serves,
     price: input.price,
     image: '',
@@ -610,6 +644,7 @@ export async function updateCateringPackage(
     name: string;
     name_am: string;
     description: string;
+    category: CateringCategory;
     serves: number;
     price: number;
     available: boolean;
@@ -623,6 +658,7 @@ export async function updateCateringPackage(
         name: next.name,
         name_am: next.name_am,
         description: next.description,
+        category: normalizeCategory(next.category),
         serves: next.serves,
         price: next.price,
         available: next.available,
