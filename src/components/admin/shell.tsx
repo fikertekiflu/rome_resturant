@@ -7,7 +7,7 @@ import { LiveProvider, useLive } from './live';
 const NAV = [
   { href: '/admin', label: 'Orders', Icon: Receipt },
   { href: '/admin/catering', label: 'Catering', Icon: Tray },
-  { href: '/admin/today', label: 'Today', Icon: Chart },
+  { href: '/admin/today', label: 'Analytics', Icon: Chart },
   { href: '/admin/menu', label: 'Menu', Icon: Book },
   { href: '/admin/settings', label: 'Settings', Icon: Sliders },
 ];

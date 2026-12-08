@@ -528,55 +528,138 @@ function addisDaysAgo(n: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-export async function getStats() {
-  const { orders } = await connect();
-  const today = addisToday();
-  const from = addisDaysAgo(6);
+function addisMonthKey(day: string): string {
+  return day.slice(0, 7); // YYYY-MM
+}
 
-  // Widen a bit for timezone edge cases, then filter by Addis day.
-  const allRecent = await orders
-    .find({
-      created_at: {
-        $gte: new Date(Date.now() - 8 * 86400_000).toISOString().replace('T', ' ').slice(0, 19),
-      },
-    })
-    .toArray();
+function addisYearKey(day: string): string {
+  return day.slice(0, 4);
+}
 
-  const todayOrders = allRecent.filter((o) => addisDay(o.created_at) === today);
-  const weekOrders = allRecent.filter((o) => addisDay(o.created_at) >= from);
+function monthKeysBack(n: number): string[] {
+  const now = new Date(Date.now() + 3 * 3600_000);
+  return Array.from({ length: n }, (_, i) => {
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (n - 1 - i), 1));
+    return d.toISOString().slice(0, 7);
+  });
+}
 
-  const todayStats = {
-    orders: todayOrders.length,
-    revenue: todayOrders.filter((o) => o.status === 'delivered').reduce((s, o) => s + o.total, 0),
-    cancelled: todayOrders.filter((o) => o.status === 'cancelled').length,
+function yearKeysBack(n: number): string[] {
+  const y = Number(addisToday().slice(0, 4));
+  return Array.from({ length: n }, (_, i) => String(y - (n - 1 - i)));
+}
+
+type StatPoint = { key: string; orders: number; revenue: number; cancelled: number; delivered: number };
+type OrderLite = {
+  status: string;
+  total: number;
+  created_at: string;
+  payment: string;
+  items: { name: string; qty: number }[];
+};
+
+function emptyPoint(key: string): StatPoint {
+  return { key, orders: 0, revenue: 0, cancelled: 0, delivered: 0 };
+}
+
+function summarize(list: OrderLite[]) {
+  const delivered = list.filter((o) => o.status === 'delivered');
+  const cancelled = list.filter((o) => o.status === 'cancelled');
+  const cash = delivered.filter((o) => o.payment !== 'telebirr').reduce((s, o) => s + o.total, 0);
+  const telebirr = delivered.filter((o) => o.payment === 'telebirr').reduce((s, o) => s + o.total, 0);
+  return {
+    orders: list.length,
+    revenue: delivered.reduce((s, o) => s + o.total, 0),
+    cancelled: cancelled.length,
+    delivered: delivered.length,
+    avgTicket: delivered.length ? Math.round(delivered.reduce((s, o) => s + o.total, 0) / delivered.length) : 0,
+    cash,
+    telebirr,
   };
+}
 
-  const weekMap = new Map<string, { day: string; orders: number; revenue: number }>();
-  for (let i = 6; i >= 0; i--) {
-    const day = addisDaysAgo(i);
-    weekMap.set(day, { day, orders: 0, revenue: 0 });
-  }
-  for (const o of weekOrders) {
-    const day = addisDay(o.created_at);
-    const bucket = weekMap.get(day);
-    if (!bucket) continue;
-    bucket.orders += 1;
-    if (o.status === 'delivered') bucket.revenue += o.total;
-  }
-
+function topItems(list: OrderLite[], limit = 6) {
   const qtyByName = new Map<string, number>();
-  for (const o of weekOrders) {
+  for (const o of list) {
     if (o.status === 'cancelled') continue;
     for (const line of o.items) {
       qtyByName.set(line.name, (qtyByName.get(line.name) ?? 0) + line.qty);
     }
   }
-  const top = [...qtyByName.entries()]
+  return [...qtyByName.entries()]
     .map(([name, qty]) => ({ name, qty }))
     .sort((a, b) => b.qty - a.qty)
-    .slice(0, 5);
+    .slice(0, limit);
+}
 
-  return { today: todayStats, week: [...weekMap.values()], top };
+function fillSeries(keys: string[], list: OrderLite[], keyOf: (day: string) => string): StatPoint[] {
+  const map = new Map(keys.map((k) => [k, emptyPoint(k)]));
+  for (const o of list) {
+    const day = addisDay(o.created_at);
+    const k = keyOf(day);
+    const bucket = map.get(k);
+    if (!bucket) continue;
+    bucket.orders += 1;
+    if (o.status === 'delivered') {
+      bucket.delivered += 1;
+      bucket.revenue += o.total;
+    }
+    if (o.status === 'cancelled') bucket.cancelled += 1;
+  }
+  return keys.map((k) => map.get(k)!);
+}
+
+export async function getStats() {
+  const { orders, cateringRequests } = await connect();
+  const today = addisToday();
+  const weekFrom = addisDaysAgo(6);
+  const monthFrom = addisDaysAgo(29);
+  const yearFrom = addisDaysAgo(364);
+  const yearsFrom = `${Number(today.slice(0, 4)) - 4}-01-01`;
+
+  const rows = (await orders
+    .find(
+      { created_at: { $gte: yearsFrom + ' 00:00:00' } },
+      { projection: { status: 1, total: 1, created_at: 1, payment: 1, items: 1 } }
+    )
+    .toArray()) as OrderLite[];
+
+  const todayList = rows.filter((o) => addisDay(o.created_at) === today);
+  const weekList = rows.filter((o) => addisDay(o.created_at) >= weekFrom);
+  const monthList = rows.filter((o) => addisDay(o.created_at) >= monthFrom);
+  const yearList = rows.filter((o) => addisDay(o.created_at) >= yearFrom);
+
+  const weekKeys = Array.from({ length: 7 }, (_, i) => addisDaysAgo(6 - i));
+  const monthKeys = Array.from({ length: 30 }, (_, i) => addisDaysAgo(29 - i));
+  const months = monthKeysBack(12);
+  const years = yearKeysBack(5);
+
+  const cateringNew = await cateringRequests.countDocuments({ status: 'new' });
+  const cateringActive = await cateringRequests.countDocuments({ status: { $in: ['new', 'confirmed'] } });
+  const cateringMonth = await cateringRequests.countDocuments({
+    created_at: { $gte: monthFrom + ' 00:00:00' },
+    status: { $ne: 'cancelled' },
+  });
+
+  return {
+    today: summarize(todayList),
+    week: summarize(weekList),
+    month: summarize(monthList),
+    year: summarize(yearList),
+    series: {
+      week: fillSeries(weekKeys, weekList, (d) => d),
+      month: fillSeries(monthKeys, monthList, (d) => d),
+      months: fillSeries(months, rows, addisMonthKey),
+      years: fillSeries(years, rows, addisYearKey),
+    },
+    top: {
+      today: topItems(todayList),
+      week: topItems(weekList),
+      month: topItems(monthList),
+      year: topItems(yearList),
+    },
+    catering: { new: cateringNew, active: cateringActive, month: cateringMonth },
+  };
 }
 
 /* ---------- catering ---------- */

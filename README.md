@@ -24,7 +24,7 @@ Production: `npm run build && npm start`. Uploaded photos still need a writable 
 **Kitchen** (`/admin`):
 - **Orders**: new orders arrive instantly with a chime and a vibration. Each order moves New → Kitchen → Out → Done with one tap. You can call the customer or open their GPS pin in Maps from the order.
 - **Catering**: live agelgel requests (New → Confirmed → Done) plus package CRUD with photos.
-- **Today**: today's sales, a 7-day chart and the best sellers.
+- **Analytics**: today / week / month / year sales charts, payment mix and top sellers.
 - **Menu**: mark items sold out with one switch; edit prices and names; add items and categories; upload/replace photos; feature items on the home page.
 - **Settings**: open or close ordering, delivery fee, minimum order, delivery time, phone number.
 
