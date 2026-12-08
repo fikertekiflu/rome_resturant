@@ -1,29 +1,18 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { Bell, Camera, Close, Phone, Plus, Tray } from '@/components/icons';
+import { Camera, Close, Plus, Tray } from '@/components/icons';
 import { shrinkImage } from '@/lib/resize';
 import { useToast } from '@/components/toast';
-import { askPermission, permission, type Permission } from '@/lib/notify';
 import { PageHead } from './shell';
-import { useLive } from './live';
 import { Switch } from './menu-editor';
-import { api, br, clock, minutesAgo, prettyPhone, thumb } from '@/lib/format';
+import { ListRowSkeleton } from './skeleton';
+import { api, br, thumb } from '@/lib/format';
 import {
   CATERING_CATEGORIES,
   CATERING_CATEGORY_LABELS,
   type CateringCategory,
   type CateringPackage,
-  type CateringRequest,
-  type CateringStatus,
 } from '@/lib/types';
-
-type View = 'requests' | 'packages';
-type ReqTab = 'new' | 'confirmed' | 'done';
-
-const NEXT: Partial<Record<CateringStatus, { to: CateringStatus; label: string }>> = {
-  new: { to: 'confirmed', label: 'Confirm with customer' },
-  confirmed: { to: 'done', label: 'Mark done' },
-};
 
 type Draft = {
   id?: number;
@@ -38,10 +27,6 @@ type Draft = {
 };
 
 export function CateringBoard() {
-  const { catering, connected, upsertCatering } = useLive();
-  const [view, setView] = useState<View>('requests');
-  const [tab, setTab] = useState<ReqTab>('new');
-  const [history, setHistory] = useState<CateringRequest[] | null>(null);
   const [packages, setPackages] = useState<CateringPackage[] | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const toast = useToast();
@@ -50,174 +35,64 @@ export function CateringBoard() {
     api<{ packages: CateringPackage[] }>('/api/admin/catering/packages').then((d) => setPackages(d.packages));
 
   useEffect(() => {
-    if (view === 'packages') loadPackages().catch(() => setPackages([]));
-  }, [view]);
-
-  useEffect(() => {
-    if (tab !== 'done') return;
-    api<{ requests: CateringRequest[] }>('/api/admin/catering/requests?scope=history')
-      .then((d) => setHistory(d.requests))
-      .catch(() => setHistory([]));
-  }, [tab, catering]);
-
-  const counts = {
-    new: catering.filter((r) => r.status === 'new').length,
-    confirmed: catering.filter((r) => r.status === 'confirmed').length,
-  };
-  const list = tab === 'done' ? history ?? [] : catering.filter((r) => r.status === tab);
-
-  async function setStatus(r: CateringRequest, status: CateringStatus, reason?: string) {
-    try {
-      const { request } = await api<{ request: CateringRequest }>(`/api/admin/catering/requests/${r.id}`, {
-        method: 'PATCH',
-        body: { status, reason },
-      });
-      upsertCatering(request);
-      if (status === 'done' || status === 'cancelled') {
-        setHistory((h) => (h ? [request, ...h.filter((x) => x.id !== request.id)] : [request]));
-      }
-    } catch (err) {
-      toast((err as Error).message, true);
-    }
-  }
+    loadPackages().catch(() => setPackages([]));
+  }, []);
 
   return (
     <>
       <PageHead
-        title="Catering"
-        sub={
-          <span className="inline-flex items-center gap-1.5 md:hidden">
-            <span className={`size-1.5 rounded-full ${connected ? 'bg-green' : 'bg-mustard'}`} />
-            {connected ? 'Live' : 'Reconnecting…'}
-          </span>
-        }
+        title="Agelgel"
+        sub="Trays customers add into a normal order"
         right={
-          <div className="flex items-center gap-2">
-            <AlertsButton />
-            {view === 'packages' && (
-              <button
-                className="btn btn-ink btn-sm"
-                onClick={() =>
-                  setDraft({
-                    name: '',
-                    name_am: '',
-                    description: '',
-                    category: 'non_fasting',
-                    serves: '10',
-                    price: '',
-                    image: '',
-                    available: true,
-                  })
-                }
-              >
-                <Plus className="size-4" /> Add
-              </button>
-            )}
-          </div>
+          <button
+            className="btn btn-ink btn-sm active:scale-95"
+            onClick={() =>
+              setDraft({
+                name: '',
+                name_am: '',
+                description: '',
+                category: 'non_fasting',
+                serves: '10',
+                price: '',
+                image: '',
+                available: true,
+              })
+            }
+          >
+            <Plus className="size-4" /> Add
+          </button>
         }
       />
 
-      <div className="sticky top-0 z-20 border-b border-line bg-paper">
-        <div className="mx-auto flex max-w-3xl px-3">
-          {(
-            [
-              ['requests', 'Requests', counts.new],
-              ['packages', 'Packages', 0],
-            ] as const
-          ).map(([key, label, n]) => (
-            <button
-              key={key}
-              onClick={() => setView(key)}
-              className={`flex flex-1 items-center justify-center gap-1.5 border-b-2 py-3 text-sm ${
-                view === key ? 'border-ink font-semibold text-ink' : 'border-transparent text-muted'
-              }`}
-            >
-              {label}
-              {n > 0 && (
-                <span className="grid h-5 min-w-5 place-items-center rounded-full bg-red px-1 text-[11px] font-semibold text-white">
-                  {n}
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {view === 'requests' ? (
-        <>
-          <div className="sticky top-[49px] z-20 border-b border-line bg-paper/95 backdrop-blur">
-            <div className="mx-auto flex max-w-3xl px-3">
-              {(
-                [
-                  ['new', 'New'],
-                  ['confirmed', 'Confirmed'],
-                  ['done', 'Done'],
-                ] as const
-              ).map(([key, label]) => {
-                const n = key === 'done' ? 0 : counts[key];
-                return (
-                  <button
-                    key={key}
-                    onClick={() => setTab(key)}
-                    className={`flex flex-1 items-center justify-center gap-1.5 border-b-2 py-3 text-sm ${
-                      tab === key ? 'border-ink font-semibold text-ink' : 'border-transparent text-muted'
-                    }`}
-                  >
-                    {label}
-                    {n > 0 && (
-                      <span
-                        className={`grid h-5 min-w-5 place-items-center rounded-full px-1 text-[11px] font-semibold tabular-nums ${
-                          key === 'new' ? 'bg-red text-white' : 'bg-paper-2 text-ink-2'
-                        }`}
-                      >
-                        {n}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="mx-auto grid max-w-3xl gap-3 px-4 pt-4 lg:grid-cols-2">
-            {tab === 'done' && !history ? (
-              <p className="col-span-full py-16 text-center text-muted">Loading…</p>
-            ) : list.length === 0 ? (
-              <Empty tab={tab} />
-            ) : (
-              list.map((r) => <RequestTicket key={r.id} request={r} onStatus={setStatus} />)
-            )}
-          </div>
-        </>
-      ) : (
-        <PackagesPanel
-          packages={packages}
-          onEdit={(p) =>
-            setDraft({
-              id: p.id,
-              name: p.name,
-              name_am: p.name_am,
-              description: p.description,
-              category: p.category,
-              serves: String(p.serves),
-              price: String(p.price),
-              image: p.image,
-              available: p.available,
-            })
+      <PackagesPanel
+        packages={packages}
+        onEdit={(p) =>
+          setDraft({
+            id: p.id,
+            name: p.name,
+            name_am: p.name_am,
+            description: p.description,
+            category: p.category,
+            serves: String(p.serves),
+            price: String(p.price),
+            image: p.image,
+            available: p.available,
+          })
+        }
+        onToggle={async (p) => {
+          setPackages((list) => list?.map((x) => (x.id === p.id ? { ...x, available: !x.available } : x)) ?? null);
+          try {
+            const { package: next } = await api<{ package: CateringPackage }>(
+              `/api/admin/catering/packages/${p.id}`,
+              { method: 'PATCH', body: { available: !p.available } }
+            );
+            setPackages((list) => list!.map((x) => (x.id === next.id ? next : x)));
+          } catch (err) {
+            setPackages((list) => list?.map((x) => (x.id === p.id ? p : x)) ?? null);
+            toast((err as Error).message, true);
           }
-          onToggle={async (p) => {
-            try {
-              const { package: next } = await api<{ package: CateringPackage }>(
-                `/api/admin/catering/packages/${p.id}`,
-                { method: 'PATCH', body: { available: !p.available } }
-              );
-              setPackages((list) => list!.map((x) => (x.id === next.id ? next : x)));
-            } catch (err) {
-              toast((err as Error).message, true);
-            }
-          }}
-        />
-      )}
+        }}
+      />
 
       {draft && (
         <PackageSheet
@@ -230,174 +105,6 @@ export function CateringBoard() {
         />
       )}
     </>
-  );
-}
-
-function Empty({ tab }: { tab: ReqTab }) {
-  const text = {
-    new: ['No new catering requests', 'Keep this screen open — you’ll hear a chime when one arrives.'],
-    confirmed: ['Nothing confirmed yet', 'Accepted requests show up here until the event is done.'],
-    done: ['No finished requests yet', ''],
-  }[tab];
-  return (
-    <div className="col-span-full px-6 py-16 text-center text-muted">
-      <div className="mx-auto mb-4 grid size-14 place-items-center rounded-full bg-paper-2 text-ink-2">
-        <Tray className="size-6" />
-      </div>
-      <p className="mb-1 font-serif text-xl text-ink">{text[0]}</p>
-      {text[1]}
-    </div>
-  );
-}
-
-function AlertsButton() {
-  const { sound, setSound } = useLive();
-  const [perm, setPerm] = useState<Permission>('unsupported');
-  useEffect(() => setPerm(permission()), []);
-  const on = sound && (perm === 'granted' || perm === 'unsupported' || perm === 'denied');
-
-  async function click() {
-    if (on) return setSound(false);
-    setSound(true);
-    setPerm(await askPermission());
-  }
-
-  return (
-    <button
-      onClick={click}
-      aria-pressed={on}
-      className={`btn btn-sm gap-1.5 ${on ? 'border border-green bg-green-soft text-green' : 'btn-ink'}`}
-    >
-      <Bell className="size-4" />
-      {on ? 'Alerts on' : 'Alerts'}
-    </button>
-  );
-}
-
-function RequestTicket({
-  request: r,
-  onStatus,
-}: {
-  request: CateringRequest;
-  onStatus: (r: CateringRequest, status: CateringStatus, reason?: string) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [, tick] = useState(0);
-  const next = NEXT[r.status];
-  const isNew = r.status === 'new';
-  const done = r.status === 'done' || r.status === 'cancelled';
-
-  useEffect(() => {
-    const t = setInterval(() => tick((n) => n + 1), 30_000);
-    return () => clearInterval(t);
-  }, []);
-
-  async function move(status: CateringStatus, reason?: string) {
-    setBusy(true);
-    try {
-      await onStatus(r, status, reason);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function cancel() {
-    const reason = window.prompt(`Cancel catering #${r.id}? Reason:`, '');
-    if (reason !== null) move('cancelled', reason);
-  }
-
-  const eventLabel = [r.event_date, r.event_time].filter(Boolean).join(' · ');
-
-  return (
-    <article
-      className={`overflow-hidden rounded-2xl border bg-card ${
-        isNew ? 'border-ink shadow-[0_2px_0_var(--color-ink)]' : 'border-line'
-      }`}
-    >
-      <header className="flex items-baseline justify-between gap-3 px-4 pt-3.5">
-        <div className="flex items-baseline gap-2">
-          <span className="font-serif text-2xl font-medium tabular-nums">#{r.id}</span>
-          {isNew && (
-            <span className="rounded bg-mustard px-1.5 py-px text-[11px] font-semibold uppercase tracking-wide text-ink">
-              New
-            </span>
-          )}
-          {r.status === 'confirmed' && (
-            <span className="rounded bg-green-soft px-1.5 py-px text-[11px] font-semibold uppercase tracking-wide text-green">
-              Confirmed
-            </span>
-          )}
-          {r.status === 'done' && <span className="text-xs font-medium text-green">Done</span>}
-          {r.status === 'cancelled' && <span className="text-xs font-medium text-red">Cancelled</span>}
-        </div>
-        <span className="text-[13px] text-muted" title={clock(r.created_at)}>
-          {done ? clock(r.created_at) : minutesAgo(r.created_at)}
-        </span>
-      </header>
-
-      <div className="px-4 pb-3 pt-2">
-        <p className="font-medium">{r.customer_name}</p>
-        <p className="text-sm text-ink-2">
-          {r.area}
-          <span className="text-muted"> · {r.people} people</span>
-        </p>
-        <p className="mt-1 text-sm font-medium text-ink">{eventLabel || 'Date TBD'}</p>
-        <div className="mt-2.5">
-          <a href={`tel:${r.phone}`} className="btn btn-line btn-sm gap-1.5 tabular-nums">
-            <Phone className="size-4" />
-            {prettyPhone(r.phone)}
-          </a>
-        </div>
-      </div>
-
-      <div className="mx-4 border-t border-dashed border-line py-3">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold uppercase tracking-[.12em] text-muted">Package</p>
-            <p className="mt-0.5 font-medium leading-snug">{r.package_name}</p>
-          </div>
-          {r.package_price > 0 && (
-            <span className="shrink-0 text-base font-semibold tabular-nums">{br(r.package_price)}</span>
-          )}
-        </div>
-      </div>
-
-      {r.notes && (
-        <p className="mx-4 mb-2 rounded-lg bg-mustard-soft px-3 py-2 text-sm">
-          <span className="font-semibold">Note: </span>
-          {r.notes}
-        </p>
-      )}
-      {r.status === 'cancelled' && r.cancel_reason && (
-        <p className="mx-4 mb-2 text-sm text-red">Reason: {r.cancel_reason}</p>
-      )}
-
-      <div className="flex items-center justify-between border-t border-line-soft px-4 py-3 text-sm">
-        <span className="text-muted">
-          {r.code} · {r.payment === 'telebirr' ? 'telebirr' : 'Cash'}
-        </span>
-        {r.package_price > 0 && <span className="font-semibold tabular-nums text-ink">{br(r.package_price)}</span>}
-      </div>
-
-      {!done && (
-        <div className="flex gap-2 px-4 pb-4">
-          {next && (
-            <button
-              onClick={() => move(next.to)}
-              disabled={busy}
-              className={`btn flex-1 ${isNew ? 'btn-green' : 'btn-ink'}`}
-            >
-              {busy ? 'Saving…' : next.label}
-            </button>
-          )}
-          {r.status !== 'cancelled' && (
-            <button onClick={cancel} disabled={busy} className="btn btn-line px-4 text-red">
-              Cancel
-            </button>
-          )}
-        </div>
-      )}
-    </article>
   );
 }
 
@@ -416,12 +123,21 @@ function PackagesPanel({
   })).filter((g) => g.items.length);
 
   return (
-    <div className="mx-auto max-w-3xl px-5 pt-4">
-      {!packages && <p className="py-16 text-center text-muted">Loading…</p>}
+    <div className="mx-auto max-w-3xl px-5 pt-2">
+      {!packages && (
+        <div className="space-y-3 py-4">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <ListRowSkeleton key={i} />
+          ))}
+        </div>
+      )}
       {packages?.length === 0 && (
         <div className="px-6 py-16 text-center text-muted">
-          <p className="mb-1 font-serif text-xl text-ink">No packages yet</p>
-          Add an agelgel tray customers can request.
+          <div className="mx-auto mb-4 grid size-14 place-items-center rounded-full bg-paper-2 text-ink-2">
+            <Tray className="size-6" />
+          </div>
+          <p className="mb-1 font-serif text-xl text-ink">No trays yet</p>
+          Add an agelgel package customers can put in their order.
         </div>
       )}
       {groups.map(({ cat, items }) => (
@@ -437,7 +153,7 @@ function PackagesPanel({
                 key={p.id}
                 className="flex items-center gap-3 rounded-[16px] border border-line-soft bg-card p-2.5"
               >
-                <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => onEdit(p)}>
+                <button className="flex min-w-0 flex-1 items-center gap-3 text-left active:scale-[.99]" onClick={() => onEdit(p)}>
                   {p.image ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
@@ -555,7 +271,7 @@ function PackageSheet({
       >
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-line md:hidden" />
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="font-serif text-2xl font-medium">{isNew ? 'New package' : 'Edit package'}</h2>
+          <h2 className="font-serif text-2xl font-medium">{isNew ? 'New tray' : 'Edit tray'}</h2>
           <button type="button" onClick={onClose} className="grid size-9 place-items-center rounded-full text-muted" aria-label="Close">
             <Close />
           </button>
@@ -587,7 +303,7 @@ function PackageSheet({
             <label className="flex aspect-[4/3] w-full cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-line bg-card text-ink-2">
               <Camera className="size-7" />
               <span className="font-medium">Add a photo</span>
-              <span className="text-sm text-muted">Shows on the catering page</span>
+              <span className="text-sm text-muted">Shows on the agelgel page</span>
               <input type="file" accept="image/*" className="sr-only" onChange={pick} />
             </label>
           )}
@@ -650,7 +366,7 @@ function PackageSheet({
         <div className="mb-5 flex items-center gap-3 rounded-xl border border-line bg-card px-4 py-3">
           <span className="flex-1">
             <span className="block font-medium">Available</span>
-            <span className="text-sm text-muted">Shown on the catering page.</span>
+            <span className="text-sm text-muted">Shown on the agelgel page.</span>
           </span>
           <Switch on={d.available} onChange={() => setD({ ...d, available: !d.available })} label="Available" />
         </div>
@@ -661,8 +377,8 @@ function PackageSheet({
               Delete
             </button>
           )}
-          <button className="btn btn-ink flex-1" disabled={busy}>
-            {busy ? 'Saving…' : isNew ? 'Add package' : 'Save changes'}
+          <button className="btn btn-ink flex-1 active:scale-[.98]" disabled={busy}>
+            {busy ? 'Saving…' : isNew ? 'Add tray' : 'Save changes'}
           </button>
         </div>
       </form>

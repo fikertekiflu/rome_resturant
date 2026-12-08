@@ -365,7 +365,7 @@ export function Landing({ categories, settings }: { categories: Category[]; sett
 
       <CartBar categories={categories} open={settings.is_open}
         fallback={
-          <Link href="/menu" className="mx-auto flex h-14 max-w-[528px] items-center justify-center rounded-full bg-green text-[13px] font-semibold uppercase tracking-[.14em] text-white shadow-[0_10px_30px_-12px_rgba(31,74,46,.8)] md:hidden">
+          <Link href="/menu" className="mx-auto flex h-14 max-w-[528px] items-center justify-center rounded-full bg-green text-[13px] font-semibold uppercase tracking-[.14em] text-white shadow-[0_10px_30px_-12px_rgba(31,74,46,.8)] transition active:scale-[.98] md:hidden">
             Order now
           </Link>
         } />
@@ -385,8 +385,7 @@ function Logo({ light }: { light?: boolean }) {
 }
 
 function TopBar({ settings }: { settings: ShopSettings }) {
-  const { cart } = useCart();
-  const count = Object.values(cart).reduce((s, q) => s + q, 0);
+  const { totalCount: count } = useCart();
   const [scrolled, setScrolled] = useState(false);
   const [dark, setDark] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -413,7 +412,7 @@ function TopBar({ settings }: { settings: ShopSettings }) {
         <Link href="/" aria-label="Rome — home"><Logo light={dark && !menu} /></Link>
         <nav className="ml-10 hidden items-center gap-8 text-[13px] font-semibold uppercase tracking-[.14em] md:flex">
           <Link href="/menu" className="hover:text-green">Menu</Link>
-          <Link href="/catering" className="hover:text-green">Catering</Link>
+          <Link href="/catering" className="hover:text-green">Agelgel</Link>
           <a href="#how" className="hover:text-green">How it works</a>
           <a href="#faq" className="hover:text-green">Questions</a>
         </nav>
@@ -429,7 +428,7 @@ function TopBar({ settings }: { settings: ShopSettings }) {
       </div>
       {menu && (
         <nav className="animate-rise border-t border-line/70 px-5 pb-6 pt-2 md:hidden" onClick={() => setMenu(false)}>
-          {[['/menu', 'Menu'], ['/catering', 'Catering'], ['#how', 'How it works'], ['#faq', 'Questions']].map(([href, label]) => (
+          {[['/menu', 'Menu'], ['/catering', 'Agelgel'], ['#how', 'How it works'], ['#faq', 'Questions']].map(([href, label]) => (
             <a key={href} href={href} className="flex items-center justify-between border-b border-line-soft py-4 text-lg font-bold tracking-[-.02em]">
               {label}<Chevron className="size-4 text-muted" />
             </a>
@@ -714,7 +713,7 @@ function Footer({ settings: s }: { settings: ShopSettings }) {
             <p className={head}>Explore</p>
             <ul className="space-y-3 text-[15px]">
               <li><Link href="/menu" className={link}>Full menu</Link></li>
-              <li><Link href="/catering" className={link}>Catering</Link></li>
+              <li><Link href="/catering" className={link}>Agelgel</Link></li>
               <li><a href="#how" className={link}>How it works</a></li>
               <li><a href="#faq" className={link}>Questions</a></li>
             </ul>

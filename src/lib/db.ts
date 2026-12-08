@@ -9,8 +9,6 @@ import type {
   Category,
   CateringCategory,
   CateringPackage,
-  CateringRequest,
-  CateringStatus,
   Item,
   Order,
   OrderLine,
@@ -66,11 +64,15 @@ type ItemDoc = {
   image: string;
   sort: number;
 };
-type OrderDoc = Omit<Order, 'items'> & { items: Omit<OrderLine, 'image'>[] };
+type OrderDoc = Omit<Order, 'items'> & {
+  items: Omit<OrderLine, 'image'>[];
+  people?: number | null;
+  event_date?: string;
+  event_time?: string;
+};
 type SettingsDoc = { _id: 'shop'; values: Record<string, string> };
 type CounterDoc = { _id: string; seq: number };
 type CateringPackageDoc = CateringPackage;
-type CateringRequestDoc = CateringRequest;
 
 type Store = {
   client: MongoClient;
@@ -81,7 +83,6 @@ type Store = {
   settings: Collection<SettingsDoc>;
   counters: Collection<CounterDoc>;
   cateringPackages: Collection<CateringPackageDoc>;
-  cateringRequests: Collection<CateringRequestDoc>;
   secret: string;
 };
 
@@ -177,7 +178,6 @@ async function seedCatering(store: Store) {
     }));
     await cateringPackages.insertMany(docs);
     await counters.updateOne({ _id: 'catering_packages' }, { $set: { seq: docs.length } }, { upsert: true });
-    await counters.updateOne({ _id: 'catering_requests' }, { $setOnInsert: { seq: 0 } }, { upsert: true });
     await settings.updateOne({ _id: 'shop' }, { $set: { 'values.catering_seed_v1': '1' } });
   }
   await ensureCateringCategories(store);
@@ -256,7 +256,6 @@ async function connect(): Promise<Store> {
         settings: db.collection('settings'),
         counters: db.collection('counters'),
         cateringPackages: db.collection('catering_packages'),
-        cateringRequests: db.collection('catering_requests'),
         secret: '',
       };
       await store.categories.createIndex({ id: 1 }, { unique: true });
@@ -269,9 +268,6 @@ async function connect(): Promise<Store> {
       await store.cateringPackages.createIndex({ id: 1 }, { unique: true });
       await store.cateringPackages.createIndex({ sort: 1 });
       await store.cateringPackages.createIndex({ category: 1, sort: 1 });
-      await store.cateringRequests.createIndex({ id: 1 }, { unique: true });
-      await store.cateringRequests.createIndex({ code: 1 }, { unique: true });
-      await store.cateringRequests.createIndex({ status: 1, id: -1 });
       await seed(store);
       return store;
     })().catch((err) => {
@@ -322,23 +318,55 @@ export async function categoryExists(id: number): Promise<boolean> {
 }
 
 export async function getOrder(by: 'id' | 'code', value: number | string): Promise<Order | null> {
-  const { orders, items } = await connect();
+  const { orders, items, cateringPackages } = await connect();
   const order = by === 'id' ? await orders.findOne({ id: Number(value) }) : await orders.findOne({ code: String(value) });
   if (!order) return null;
 
-  const ids = [...new Set(order.items.map((l) => l.item_id).filter((x): x is number => x != null))];
-  const imgs = new Map<number, string>();
-  if (ids.length) {
-    const rows = await items.find({ id: { $in: ids } }, { projection: { id: 1, image: 1 } }).toArray();
-    for (const r of rows) imgs.set(r.id, r.image ?? '');
+  const itemIds = [...new Set(order.items.map((l) => l.item_id).filter((x): x is number => x != null))];
+  const packageIds = [
+    ...new Set(
+      order.items
+        .map((l) => (l as OrderLine).package_id)
+        .filter((x): x is number => x != null)
+    ),
+  ];
+  const itemImgs = new Map<number, string>();
+  const packageImgs = new Map<number, string>();
+  if (itemIds.length) {
+    const rows = await items.find({ id: { $in: itemIds } }, { projection: { id: 1, image: 1 } }).toArray();
+    for (const r of rows) itemImgs.set(r.id, r.image ?? '');
+  }
+  if (packageIds.length) {
+    const rows = await cateringPackages
+      .find({ id: { $in: packageIds } }, { projection: { id: 1, image: 1 } })
+      .toArray();
+    for (const r of rows) packageImgs.set(r.id, r.image ?? '');
   }
 
   return {
     ...order,
-    items: order.items.map((l) => ({
-      ...l,
-      image: l.item_id != null ? imgs.get(l.item_id) ?? '' : '',
-    })),
+    people: order.people ?? null,
+    event_date: order.event_date ?? '',
+    event_time: order.event_time ?? '',
+    items: order.items.map((l) => {
+      const package_id = (l as OrderLine).package_id ?? null;
+      const item_id = l.item_id ?? null;
+      const kind = package_id != null ? 'package' : 'item';
+      return {
+        item_id,
+        package_id,
+        name: l.name,
+        price: l.price,
+        qty: l.qty,
+        kind: (l as OrderLine).kind ?? kind,
+        image:
+          kind === 'package'
+            ? packageImgs.get(package_id!) ?? ''
+            : item_id != null
+              ? itemImgs.get(item_id) ?? ''
+              : '',
+      };
+    }),
   };
 }
 
@@ -458,7 +486,17 @@ export async function createOrder(input: {
   payment: 'cash' | 'telebirr';
   subtotal: number;
   delivery_fee: number;
-  lines: { id: number; name: string; price: number; qty: number }[];
+  people?: number | null;
+  event_date?: string;
+  event_time?: string;
+  lines: {
+    item_id: number | null;
+    package_id: number | null;
+    name: string;
+    price: number;
+    qty: number;
+    kind: 'item' | 'package';
+  }[];
 }): Promise<number> {
   const { orders, counters } = await connect();
   const id = await nextId(counters, 'orders');
@@ -479,9 +517,19 @@ export async function createOrder(input: {
     total: input.subtotal + input.delivery_fee,
     status: 'new',
     cancel_reason: '',
+    people: input.people ?? null,
+    event_date: input.event_date ?? '',
+    event_time: input.event_time ?? '',
     created_at: now,
     updated_at: now,
-    items: input.lines.map((l) => ({ item_id: l.id, name: l.name, price: l.price, qty: l.qty })),
+    items: input.lines.map((l) => ({
+      item_id: l.item_id,
+      package_id: l.package_id,
+      name: l.name,
+      price: l.price,
+      qty: l.qty,
+      kind: l.kind,
+    })),
   };
   await orders.insertOne(doc);
   return id;
@@ -609,17 +657,45 @@ function fillSeries(keys: string[], list: OrderLite[], keyOf: (day: string) => s
   return keys.map((k) => map.get(k)!);
 }
 
-export async function getStats() {
-  const { orders, cateringRequests } = await connect();
+function daysBetween(from: string, to: string): string[] {
+  const out: string[] = [];
+  const start = new Date(from + 'T12:00:00Z');
+  const end = new Date(to + 'T12:00:00Z');
+  for (let d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
+    out.push(d.toISOString().slice(0, 10));
+    if (out.length > 400) break;
+  }
+  return out;
+}
+
+function monthKeysBetween(from: string, to: string): string[] {
+  const out: string[] = [];
+  const start = new Date(from.slice(0, 7) + '-01T12:00:00Z');
+  const end = new Date(to.slice(0, 7) + '-01T12:00:00Z');
+  for (let d = new Date(start); d <= end; d.setUTCMonth(d.getUTCMonth() + 1)) {
+    out.push(d.toISOString().slice(0, 7));
+    if (out.length > 60) break;
+  }
+  return out;
+}
+
+export async function getStats(opts?: { from?: string; to?: string }) {
+  const { orders } = await connect();
   const today = addisToday();
   const weekFrom = addisDaysAgo(6);
   const monthFrom = addisDaysAgo(29);
   const yearFrom = addisDaysAgo(364);
   const yearsFrom = `${Number(today.slice(0, 4)) - 4}-01-01`;
 
+  const customFrom = opts?.from && /^\d{4}-\d{2}-\d{2}$/.test(opts.from) ? opts.from : null;
+  const customTo = opts?.to && /^\d{4}-\d{2}-\d{2}$/.test(opts.to) ? opts.to : null;
+  const useCustom = !!(customFrom && customTo && customFrom <= customTo);
+  const fetchFrom =
+    useCustom && customFrom! < yearsFrom ? customFrom! : yearsFrom;
+
   const rows = (await orders
     .find(
-      { created_at: { $gte: yearsFrom + ' 00:00:00' } },
+      { created_at: { $gte: fetchFrom + ' 00:00:00' } },
       { projection: { status: 1, total: 1, created_at: 1, payment: 1, items: 1 } }
     )
     .toArray()) as OrderLite[];
@@ -628,37 +704,51 @@ export async function getStats() {
   const weekList = rows.filter((o) => addisDay(o.created_at) >= weekFrom);
   const monthList = rows.filter((o) => addisDay(o.created_at) >= monthFrom);
   const yearList = rows.filter((o) => addisDay(o.created_at) >= yearFrom);
+  const customList = useCustom
+    ? rows.filter((o) => {
+        const day = addisDay(o.created_at);
+        return day >= customFrom! && day <= customTo!;
+      })
+    : [];
 
   const weekKeys = Array.from({ length: 7 }, (_, i) => addisDaysAgo(6 - i));
   const monthKeys = Array.from({ length: 30 }, (_, i) => addisDaysAgo(29 - i));
   const months = monthKeysBack(12);
   const years = yearKeysBack(5);
+  const customDayKeys = useCustom ? daysBetween(customFrom!, customTo!) : [];
+  const customUseMonths = customDayKeys.length > 62;
+  const customKeys = customUseMonths
+    ? monthKeysBetween(customFrom!, customTo!)
+    : customDayKeys;
 
-  const cateringNew = await cateringRequests.countDocuments({ status: 'new' });
-  const cateringActive = await cateringRequests.countDocuments({ status: { $in: ['new', 'confirmed'] } });
-  const cateringMonth = await cateringRequests.countDocuments({
-    created_at: { $gte: monthFrom + ' 00:00:00' },
-    status: { $ne: 'cancelled' },
-  });
+  const agelgelMonth = monthList.filter((o) =>
+    o.items.some((l) => (l as { package_id?: number | null }).package_id != null || /agelgel|አገልግል/i.test(l.name))
+  ).length;
 
   return {
     today: summarize(todayList),
     week: summarize(weekList),
     month: summarize(monthList),
     year: summarize(yearList),
+    custom: useCustom ? summarize(customList) : null,
+    range: useCustom ? { from: customFrom, to: customTo } : null,
     series: {
       week: fillSeries(weekKeys, weekList, (d) => d),
       month: fillSeries(monthKeys, monthList, (d) => d),
       months: fillSeries(months, rows, addisMonthKey),
       years: fillSeries(years, rows, addisYearKey),
+      custom: useCustom
+        ? fillSeries(customKeys, customList, customUseMonths ? addisMonthKey : (d) => d)
+        : [],
     },
     top: {
       today: topItems(todayList),
       week: topItems(weekList),
       month: topItems(monthList),
       year: topItems(yearList),
+      custom: useCustom ? topItems(customList) : [],
     },
-    catering: { new: cateringNew, active: cateringActive, month: cateringMonth },
+    catering: { month: agelgelMonth },
   };
 }
 
@@ -760,77 +850,4 @@ export async function setCateringPackageImage(id: number, image: string): Promis
   const { cateringPackages } = await connect();
   await cateringPackages.updateOne({ id }, { $set: { image } });
   return getCateringPackage(id);
-}
-
-export async function getCateringRequest(by: 'id' | 'code', value: number | string): Promise<CateringRequest | null> {
-  const { cateringRequests } = await connect();
-  const row =
-    by === 'id'
-      ? await cateringRequests.findOne({ id: Number(value) })
-      : await cateringRequests.findOne({ code: String(value) });
-  return row ?? null;
-}
-
-export async function listCateringRequests(scope: 'active' | 'history'): Promise<CateringRequest[]> {
-  const { cateringRequests } = await connect();
-  const filter =
-    scope === 'history'
-      ? { status: { $in: ['done', 'cancelled'] as CateringStatus[] } }
-      : { status: { $in: ['new', 'confirmed'] as CateringStatus[] } };
-  const cursor = cateringRequests.find(filter).sort({ id: -1 });
-  if (scope === 'history') cursor.limit(100);
-  return cursor.toArray();
-}
-
-export async function createCateringRequest(input: {
-  code: string;
-  customer_name: string;
-  phone: string;
-  area: string;
-  people: number;
-  event_date: string;
-  event_time: string;
-  notes: string;
-  payment: 'cash' | 'telebirr';
-  package_id: number | null;
-  package_name: string;
-  package_price: number;
-}): Promise<CateringRequest> {
-  const { cateringRequests, counters } = await connect();
-  const id = await nextId(counters, 'catering_requests');
-  const now = utcNow();
-  const doc: CateringRequestDoc = {
-    id,
-    code: input.code,
-    customer_name: input.customer_name,
-    phone: input.phone,
-    area: input.area,
-    people: input.people,
-    event_date: input.event_date,
-    event_time: input.event_time,
-    notes: input.notes,
-    payment: input.payment,
-    package_id: input.package_id,
-    package_name: input.package_name,
-    package_price: input.package_price,
-    status: 'new',
-    cancel_reason: '',
-    created_at: now,
-    updated_at: now,
-  };
-  await cateringRequests.insertOne(doc);
-  return doc;
-}
-
-export async function updateCateringRequestStatus(
-  id: number,
-  status: CateringStatus,
-  cancel_reason: string
-): Promise<boolean> {
-  const { cateringRequests } = await connect();
-  const r = await cateringRequests.updateOne(
-    { id },
-    { $set: { status, cancel_reason, updated_at: utcNow() } }
-  );
-  return r.matchedCount > 0;
 }

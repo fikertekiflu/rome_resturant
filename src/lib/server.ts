@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { getSecret } from './db';
-import type { CateringRequest, Order } from './types';
+import type { Order } from './types';
 
 /* ---------- responses & input ---------- */
 
@@ -85,6 +85,6 @@ type Listener = (event: string, data: unknown) => void;
 const gl = globalThis as unknown as { __romeListeners?: Set<Listener> };
 export const listeners: Set<Listener> = gl.__romeListeners ?? (gl.__romeListeners = new Set());
 
-export function broadcast(event: 'order' | 'settings' | 'catering', data: Order | CateringRequest | unknown) {
+export function broadcast(event: 'order' | 'settings' | 'catering', data: Order | unknown) {
   for (const fn of listeners) fn(event, data);
 }

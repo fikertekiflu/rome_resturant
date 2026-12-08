@@ -4,19 +4,16 @@ import { useBanner } from '@/components/banner';
 import { api, br } from '@/lib/format';
 import { registerSW, systemNotify } from '@/lib/notify';
 import { orderChime } from '@/lib/sound';
-import type { CateringRequest, Order } from '@/lib/types';
+import type { Order } from '@/lib/types';
 
 interface Live {
   orders: Order[];
-  catering: CateringRequest[];
   connected: boolean;
   loading: boolean;
   sound: boolean;
   setSound: (on: boolean) => void;
   upsert: (o: Order) => void;
-  upsertCatering: (r: CateringRequest) => void;
   reload: () => Promise<void>;
-  reloadCatering: () => Promise<void>;
 }
 
 const Ctx = createContext<Live | null>(null);
@@ -27,18 +24,19 @@ export function useLive() {
 }
 
 const ACTIVE = ['new', 'preparing', 'on_the_way'];
-const CATERING_ACTIVE = ['new', 'confirmed'];
 const REMIND_MS = 45_000;
+
+function hasAgelgel(o: Order) {
+  return o.items.some((l) => l.kind === 'package' || l.package_id != null) || !!o.people;
+}
 
 export function LiveProvider({ children }: { children: React.ReactNode }) {
   const [orders, setOrders] = useState<Order[]>([]);
-  const [catering, setCatering] = useState<CateringRequest[]>([]);
   const [connected, setConnected] = useState(false);
   const [loading, setLoading] = useState(true);
   const [sound, setSoundState] = useState(true);
   const soundRef = useRef(true);
   const known = useRef<Set<number>>(new Set());
-  const knownCatering = useRef<Set<number>>(new Set());
   const banner = useBanner();
 
   useEffect(() => {
@@ -62,12 +60,6 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     setLoading(false);
   }, []);
 
-  const reloadCatering = useCallback(async () => {
-    const { requests } = await api<{ requests: CateringRequest[] }>('/api/admin/catering/requests');
-    requests.forEach((r) => knownCatering.current.add(r.id));
-    setCatering(requests);
-  }, []);
-
   const upsert = useCallback((o: Order) => {
     setOrders((list) => {
       const rest = list.filter((x) => x.id !== o.id);
@@ -75,42 +67,38 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  const upsertCatering = useCallback((r: CateringRequest) => {
-    setCatering((list) => {
-      const rest = list.filter((x) => x.id !== r.id);
-      return CATERING_ACTIVE.includes(r.status) ? [r, ...rest].sort((a, b) => b.id - a.id) : rest;
-    });
-  }, []);
-
-  const announce = useCallback((o: Order) => {
-    const count = o.items.reduce((s, l) => s + l.qty, 0);
-    const body = `${o.customer_name} · ${o.area} · ${count} item${count === 1 ? '' : 's'} · ${br(o.total)}`;
-    if (soundRef.current) orderChime();
-    banner({ tone: 'green', title: `New order #${o.id}`, body, href: '/admin', sticky: true });
-    systemNotify({ title: `New order #${o.id}`, body, url: '/admin', tag: `admin-order-${o.id}`, renotify: true });
-  }, [banner]);
-
-  const announceCatering = useCallback((r: CateringRequest) => {
-    const body = `${r.customer_name} · ${r.package_name} · ${r.people} people · ${r.event_date}`;
-    if (soundRef.current) orderChime();
-    banner({ tone: 'green', title: `Catering #${r.id}`, body, href: '/admin/catering', sticky: true });
-    systemNotify({
-      title: `Catering request #${r.id}`,
-      body,
-      url: '/admin/catering',
-      tag: `admin-catering-${r.id}`,
-      renotify: true,
-    });
-  }, [banner]);
+  const announce = useCallback(
+    (o: Order) => {
+      const count = o.items.reduce((s, l) => s + l.qty, 0);
+      const agelgel = hasAgelgel(o);
+      const body = agelgel
+        ? `${o.customer_name} · Agelgel · ${o.people ?? '?'} people · ${br(o.total)}`
+        : `${o.customer_name} · ${o.area} · ${count} item${count === 1 ? '' : 's'} · ${br(o.total)}`;
+      if (soundRef.current) orderChime();
+      banner({
+        tone: 'green',
+        title: agelgel ? `Agelgel order #${o.id}` : `New order #${o.id}`,
+        body,
+        href: '/admin',
+        sticky: true,
+      });
+      systemNotify({
+        title: agelgel ? `Agelgel #${o.id}` : `New order #${o.id}`,
+        body,
+        url: '/admin',
+        tag: `admin-order-${o.id}`,
+        renotify: true,
+      });
+    },
+    [banner]
+  );
 
   useEffect(() => {
     reload().catch(() => setLoading(false));
-    reloadCatering().catch(() => {});
     const es = new EventSource('/api/admin/stream');
     es.onopen = () => {
       setConnected(true);
       reload().catch(() => {});
-      reloadCatering().catch(() => {});
     };
     es.onerror = () => setConnected(false);
     es.addEventListener('order', (e) => {
@@ -121,32 +109,22 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       }
       upsert(o);
     });
-    es.addEventListener('catering', (e) => {
-      const r = JSON.parse((e as MessageEvent).data) as CateringRequest;
-      if (!knownCatering.current.has(r.id)) {
-        knownCatering.current.add(r.id);
-        announceCatering(r);
-      }
-      upsertCatering(r);
-    });
     return () => es.close();
-  }, [reload, reloadCatering, upsert, upsertCatering, announce, announceCatering]);
+  }, [reload, upsert, announce]);
 
   const fresh = orders.filter((o) => o.status === 'new').length;
-  const freshCatering = catering.filter((r) => r.status === 'new').length;
-  const alertCount = fresh + freshCatering;
 
   useEffect(() => {
-    if (!alertCount) return;
+    if (!fresh) return;
     const t = setInterval(() => {
       if (soundRef.current) orderChime();
     }, REMIND_MS);
     return () => clearInterval(t);
-  }, [alertCount]);
+  }, [fresh]);
 
   useEffect(() => {
-    document.title = alertCount ? `(${alertCount}) New — Rome` : 'Rome — Kitchen';
-  }, [alertCount]);
+    document.title = fresh ? `(${fresh}) New — Rome` : 'Rome — Kitchen';
+  }, [fresh]);
 
   useEffect(() => {
     let lock: WakeLockSentinel | null = null;
@@ -164,20 +142,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <Ctx.Provider
-      value={{
-        orders,
-        catering,
-        connected,
-        loading,
-        sound,
-        setSound,
-        upsert,
-        upsertCatering,
-        reload,
-        reloadCatering,
-      }}
-    >
+    <Ctx.Provider value={{ orders, connected, loading, sound, setSound, upsert, reload }}>
       {children}
     </Ctx.Provider>
   );

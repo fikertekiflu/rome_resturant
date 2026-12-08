@@ -5,6 +5,7 @@ import { askPermission, permission, type Permission } from '@/lib/notify';
 import { useToast } from '@/components/toast';
 import { PageHead } from './shell';
 import { useLive } from './live';
+import { OrderTicketSkeleton } from './skeleton';
 import { api, br, clock, minutesAgo, prettyPhone, thumb } from '@/lib/format';
 import type { Order, OrderStatus } from '@/lib/types';
 
@@ -30,7 +31,10 @@ export function OrdersBoard() {
 
   useEffect(() => {
     if (tab !== 'done') return;
-    api<{ orders: Order[] }>('/api/admin/orders?scope=history').then((d) => setHistory(d.orders)).catch(() => setHistory([]));
+    setHistory(null);
+    api<{ orders: Order[] }>('/api/admin/orders?scope=history')
+      .then((d) => setHistory(d.orders))
+      .catch(() => setHistory([]));
   }, [tab, orders]);
 
   const counts = {
@@ -39,6 +43,7 @@ export function OrdersBoard() {
     on_the_way: orders.filter((o) => o.status === 'on_the_way').length,
   };
   const list = tab === 'done' ? history ?? [] : orders.filter((o) => o.status === tab);
+  const showSkeleton = loading || (tab === 'done' && !history);
 
   return (
     <>
@@ -58,13 +63,22 @@ export function OrdersBoard() {
           {TABS.map(({ key, label }) => {
             const n = key === 'done' ? 0 : counts[key];
             return (
-              <button key={key} onClick={() => setTab(key)}
-                className={`flex flex-1 items-center justify-center gap-1.5 border-b-2 py-3 text-sm ${
-                  tab === key ? 'border-ink font-semibold text-ink' : 'border-transparent text-muted'}`}>
+              <button
+                key={key}
+                onClick={() => setTab(key)}
+                className={`flex flex-1 items-center justify-center gap-1.5 border-b-2 py-3 text-sm transition active:scale-[.98] ${
+                  tab === key ? 'border-ink font-semibold text-ink' : 'border-transparent text-muted'
+                }`}
+              >
                 {label}
                 {n > 0 && (
-                  <span className={`grid h-5 min-w-5 place-items-center rounded-full px-1 text-[11px] font-semibold tabular-nums ${
-                    key === 'new' ? 'bg-red text-white' : 'bg-paper-2 text-ink-2'}`}>{n}</span>
+                  <span
+                    className={`grid h-5 min-w-5 place-items-center rounded-full px-1 text-[11px] font-semibold tabular-nums ${
+                      key === 'new' ? 'bg-red text-white' : 'bg-paper-2 text-ink-2'
+                    }`}
+                  >
+                    {n}
+                  </span>
                 )}
               </button>
             );
@@ -73,8 +87,8 @@ export function OrdersBoard() {
       </div>
 
       <div className="mx-auto grid max-w-3xl gap-3 px-4 pt-4 lg:grid-cols-2">
-        {(loading || (tab === 'done' && !history)) ? (
-          <p className="col-span-full py-16 text-center text-muted">Loading…</p>
+        {showSkeleton ? (
+          Array.from({ length: 4 }).map((_, i) => <OrderTicketSkeleton key={i} />)
         ) : list.length === 0 ? (
           <Empty tab={tab} />
         ) : (
@@ -85,7 +99,6 @@ export function OrdersBoard() {
   );
 }
 
-/** One switch for the kitchen: sound + system notifications. */
 function AlertsButton() {
   const { sound, setSound } = useLive();
   const [perm, setPerm] = useState<Permission>('unsupported');
@@ -99,8 +112,11 @@ function AlertsButton() {
   }
 
   return (
-    <button onClick={click} aria-pressed={on}
-      className={`btn btn-sm gap-1.5 ${on ? 'border border-green bg-green-soft text-green' : 'btn-ink'}`}>
+    <button
+      onClick={click}
+      aria-pressed={on}
+      className={`btn btn-sm gap-1.5 active:scale-95 ${on ? 'border border-green bg-green-soft text-green' : 'btn-ink'}`}
+    >
       <Bell className="size-4" />
       {on ? 'Alerts on' : 'Turn on alerts'}
     </button>
@@ -131,19 +147,27 @@ function Ticket({ order: o }: { order: Order }) {
   const isNew = o.status === 'new';
   const done = o.status === 'delivered' || o.status === 'cancelled';
   const count = o.items.reduce((s, l) => s + l.qty, 0);
+  const agelgel = o.items.some((l) => l.kind === 'package' || l.package_id != null) || !!o.people;
+  const eventLabel = [o.event_date, o.event_time].filter(Boolean).join(' · ');
 
-  // keep "x min ago" fresh
   useEffect(() => {
     const t = setInterval(() => tick((n) => n + 1), 30_000);
     return () => clearInterval(t);
   }, []);
 
   async function move(status: OrderStatus, reason?: string) {
+    if (busy) return;
     setBusy(true);
+    const prev = o;
+    upsert({ ...o, status, cancel_reason: reason ?? o.cancel_reason });
     try {
-      const { order } = await api<{ order: Order }>(`/api/admin/orders/${o.id}`, { method: 'PATCH', body: { status, reason } });
+      const { order } = await api<{ order: Order }>(`/api/admin/orders/${o.id}`, {
+        method: 'PATCH',
+        body: { status, reason },
+      });
       upsert(order);
     } catch (err) {
+      upsert(prev);
       toast((err as Error).message, true);
     } finally {
       setBusy(false);
@@ -158,11 +182,22 @@ function Ticket({ order: o }: { order: Order }) {
   const mapUrl = o.lat != null && o.lng != null ? `https://maps.google.com/?q=${o.lat},${o.lng}` : null;
 
   return (
-    <article className={`overflow-hidden rounded-2xl border bg-card ${isNew ? 'border-ink shadow-[0_2px_0_var(--color-ink)]' : 'border-line'}`}>
+    <article
+      className={`overflow-hidden rounded-2xl border bg-card ${isNew ? 'border-ink shadow-[0_2px_0_var(--color-ink)]' : 'border-line'}`}
+    >
       <header className="flex items-baseline justify-between gap-3 px-4 pt-3.5">
-        <div className="flex items-baseline gap-2">
+        <div className="flex flex-wrap items-baseline gap-2">
           <span className="font-serif text-2xl font-medium tabular-nums">#{o.id}</span>
-          {isNew && <span className="rounded bg-mustard px-1.5 py-px text-[11px] font-semibold uppercase tracking-wide text-ink">New</span>}
+          {isNew && (
+            <span className="rounded bg-mustard px-1.5 py-px text-[11px] font-semibold uppercase tracking-wide text-ink">
+              New
+            </span>
+          )}
+          {agelgel && (
+            <span className="rounded bg-green-soft px-1.5 py-px text-[11px] font-semibold uppercase tracking-wide text-green">
+              Agelgel
+            </span>
+          )}
           {o.status === 'delivered' && <span className="text-xs font-medium text-green">Delivered</span>}
           {o.status === 'cancelled' && <span className="text-xs font-medium text-red">Cancelled</span>}
         </div>
@@ -173,11 +208,22 @@ function Ticket({ order: o }: { order: Order }) {
 
       <div className="px-4 pb-3 pt-2">
         <p className="font-medium">{o.customer_name}</p>
-        <p className="text-sm text-ink-2">{o.area}{o.landmark && <span className="text-muted"> · {o.landmark}</span>}</p>
+        <p className="text-sm text-ink-2">
+          {o.area}
+          {o.landmark && <span className="text-muted"> · {o.landmark}</span>}
+          {o.people ? <span className="text-muted"> · {o.people} people</span> : null}
+        </p>
+        {eventLabel && <p className="mt-1 text-sm font-medium text-ink">{eventLabel}</p>}
         <div className="mt-2.5 flex flex-wrap gap-2">
-          <a href={`tel:${o.phone}`} className="btn btn-line btn-sm gap-1.5 tabular-nums"><Phone className="size-4" />{prettyPhone(o.phone)}</a>
+          <a href={`tel:${o.phone}`} className="btn btn-line btn-sm gap-1.5 tabular-nums active:scale-95">
+            <Phone className="size-4" />
+            {prettyPhone(o.phone)}
+          </a>
           {mapUrl && (
-            <a href={mapUrl} target="_blank" rel="noreferrer" className="btn btn-line btn-sm gap-1.5"><MapIcon className="size-4" />Map</a>
+            <a href={mapUrl} target="_blank" rel="noreferrer" className="btn btn-line btn-sm gap-1.5 active:scale-95">
+              <MapIcon className="size-4" />
+              Map
+            </a>
           )}
         </div>
       </div>
@@ -190,7 +236,12 @@ function Ticket({ order: o }: { order: Order }) {
               // eslint-disable-next-line @next/next/no-img-element
               <img src={thumb(l.image, 32)} alt="" className="size-8 shrink-0 rounded-md object-cover" />
             )}
-            <span className="flex-1">{l.name}</span>
+            <span className="flex-1">
+              {l.name}
+              {(l.kind === 'package' || l.package_id != null) && (
+                <span className="ml-1.5 text-[11px] font-semibold uppercase tracking-wide text-green">tray</span>
+              )}
+            </span>
             <span className="tabular-nums text-muted">{(l.qty * l.price).toLocaleString('en-US')}</span>
           </li>
         ))}
@@ -198,7 +249,8 @@ function Ticket({ order: o }: { order: Order }) {
 
       {o.notes && (
         <p className="mx-4 mb-2 rounded-lg bg-mustard-soft px-3 py-2 text-sm">
-          <span className="font-semibold">Note: </span>{o.notes}
+          <span className="font-semibold">Note: </span>
+          {o.notes}
         </p>
       )}
       {o.status === 'cancelled' && o.cancel_reason && (
@@ -206,19 +258,26 @@ function Ticket({ order: o }: { order: Order }) {
       )}
 
       <div className="flex items-center justify-between border-t border-line-soft px-4 py-3 text-sm">
-        <span className="text-muted">{count} item{count === 1 ? '' : 's'} · {o.payment === 'telebirr' ? 'telebirr' : 'Cash'}</span>
+        <span className="text-muted">
+          {count} item{count === 1 ? '' : 's'} · {o.payment === 'telebirr' ? 'telebirr' : 'Cash'}
+        </span>
         <span className="text-base font-semibold tabular-nums">{br(o.total)}</span>
       </div>
 
       {!done && (
         <div className="flex gap-2 px-4 pb-4">
           {next && (
-            <button onClick={() => move(next.to)} disabled={busy}
-              className={`btn flex-1 ${isNew ? 'btn-green' : 'btn-ink'}`}>
-              {busy ? 'Saving…' : next.label}
+            <button
+              onClick={() => move(next.to)}
+              disabled={busy}
+              className={`btn flex-1 active:scale-[.98] ${isNew ? 'btn-green' : 'btn-ink'} ${busy ? 'opacity-80' : ''}`}
+            >
+              {next.label}
             </button>
           )}
-          <button onClick={cancel} disabled={busy} className="btn btn-line px-4 text-red">Cancel</button>
+          <button onClick={cancel} disabled={busy} className="btn btn-line px-4 text-red active:scale-95">
+            Cancel
+          </button>
         </div>
       )}
     </article>

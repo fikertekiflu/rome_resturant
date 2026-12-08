@@ -1,8 +1,13 @@
-import { getMenu, getSettings } from '@/lib/db';
+import { getCateringPackages, getMenu, getSettings } from '@/lib/db';
 import { MenuView } from '@/components/shop/menu-view';
 
 export const dynamic = 'force-dynamic';
 
 export default async function MenuPage() {
-  return <MenuView categories={await getMenu()} settings={await getSettings()} />;
+  const [categories, packages, settings] = await Promise.all([
+    getMenu(),
+    getCateringPackages({ availableOnly: true }),
+    getSettings(),
+  ]);
+  return <MenuView categories={categories} packages={packages} settings={settings} />;
 }

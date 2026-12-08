@@ -25,10 +25,12 @@ export interface Category {
 
 export interface OrderLine {
   item_id: number | null;
+  package_id: number | null;
   name: string;
   price: number;
   qty: number;
   image: string;
+  kind: 'item' | 'package';
 }
 
 export interface Order {
@@ -47,6 +49,9 @@ export interface Order {
   total: number;
   status: OrderStatus;
   cancel_reason: string;
+  people: number | null;
+  event_date: string;
+  event_time: string;
   created_at: string;
   updated_at: string;
   items: OrderLine[];
@@ -65,9 +70,6 @@ export interface ShopSettings {
   hours: string;
   address: string;
 }
-
-export const CATERING_STATUSES = ['new', 'confirmed', 'done', 'cancelled'] as const;
-export type CateringStatus = (typeof CATERING_STATUSES)[number];
 
 export const CATERING_CATEGORIES = ['fasting', 'non_fasting', 'mixed'] as const;
 export type CateringCategory = (typeof CATERING_CATEGORIES)[number];
@@ -89,24 +91,4 @@ export interface CateringPackage {
   image: string;
   available: boolean;
   sort: number;
-}
-
-export interface CateringRequest {
-  id: number;
-  code: string;
-  customer_name: string;
-  phone: string;
-  area: string;
-  people: number;
-  event_date: string;
-  event_time: string;
-  notes: string;
-  payment: Payment;
-  package_id: number | null;
-  package_name: string;
-  package_price: number;
-  status: CateringStatus;
-  cancel_reason: string;
-  created_at: string;
-  updated_at: string;
 }

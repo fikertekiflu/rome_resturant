@@ -6,7 +6,7 @@ import { LiveProvider, useLive } from './live';
 
 const NAV = [
   { href: '/admin', label: 'Orders', Icon: Receipt },
-  { href: '/admin/catering', label: 'Catering', Icon: Tray },
+  { href: '/admin/catering', label: 'Agelgel', Icon: Tray },
   { href: '/admin/today', label: 'Analytics', Icon: Chart },
   { href: '/admin/menu', label: 'Menu', Icon: Book },
   { href: '/admin/settings', label: 'Settings', Icon: Sliders },
@@ -25,11 +25,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 }
 
 function useNewCount() {
-  const { orders, catering } = useLive();
-  return {
-    orders: orders.filter((o) => o.status === 'new').length,
-    catering: catering.filter((r) => r.status === 'new').length,
-  };
+  const { orders } = useLive();
+  return orders.filter((o) => o.status === 'new').length;
 }
 
 function isOn(path: string, href: string) {
@@ -43,12 +40,12 @@ function BottomNav() {
     <nav className="pb-safe fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-paper/95 pt-1.5 backdrop-blur md:hidden">
       {NAV.map(({ href, label, Icon }) => {
         const on = isOn(path, href);
-        const badge = href === '/admin' ? fresh.orders : href === '/admin/catering' ? fresh.catering : 0;
+        const badge = href === '/admin' ? fresh : 0;
         return (
           <Link
             key={href}
             href={href}
-            className={`relative flex flex-col items-center gap-0.5 py-1 text-[10px] font-medium ${on ? 'text-ink' : 'text-muted'}`}
+            className={`relative flex flex-col items-center gap-0.5 py-1 text-[10px] font-medium transition active:scale-95 ${on ? 'text-ink' : 'text-muted'}`}
           >
             <Icon className={`size-[22px] ${on ? '[stroke-width:2]' : ''}`} />
             {label}
@@ -75,12 +72,12 @@ function SideNav() {
         Rome<span className="ml-0.5 inline-block size-1.5 rounded-full bg-mustard" />
       </p>
       {NAV.map(({ href, label, Icon }) => {
-        const badge = href === '/admin' ? fresh.orders : href === '/admin/catering' ? fresh.catering : 0;
+        const badge = href === '/admin' ? fresh : 0;
         return (
           <Link
             key={href}
             href={href}
-            className={`mb-0.5 flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium ${
+            className={`mb-0.5 flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition active:scale-[.98] ${
               isOn(path, href) ? 'bg-paper-2 text-ink' : 'text-ink-2 hover:bg-paper-2/60'
             }`}
           >

@@ -4,6 +4,7 @@ import { Camera, Close, Plus, Search } from '@/components/icons';
 import { shrinkImage } from '@/lib/resize';
 import { useToast } from '@/components/toast';
 import { PageHead } from './shell';
+import { ListRowSkeleton } from './skeleton';
 import { api, thumb } from '@/lib/format';
 import type { Category, Item } from '@/lib/types';
 
@@ -84,7 +85,13 @@ export function MenuEditor() {
       </div>
 
       <div className="mx-auto max-w-3xl px-5">
-        {!cats && <p className="py-16 text-center text-muted">Loading…</p>}
+        {!cats && (
+          <div className="space-y-3 py-6">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <ListRowSkeleton key={i} />
+            ))}
+          </div>
+        )}
         {shown.map((c) => (
           <section key={c.id} className="pt-7">
             <h2 className="mb-1 flex items-baseline justify-between font-serif text-xl font-medium">

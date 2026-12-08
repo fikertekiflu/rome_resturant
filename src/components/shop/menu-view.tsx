@@ -7,12 +7,20 @@ import { Reveal } from './decor';
 import { ItemSheet } from './item-sheet';
 import { Stepper } from './stepper';
 import { api, br, thumb } from '@/lib/format';
-import type { Category, Item, PublicOrder, ShopSettings } from '@/lib/types';
+import type { CateringPackage, Category, Item, PublicOrder, ShopSettings } from '@/lib/types';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const isFasting = (i: Item) => /fasting|shiro|beyaynet|vegetable|lentil|misir/i.test(i.name);
 
-export function MenuView({ categories, settings }: { categories: Category[]; settings: ShopSettings }) {
+export function MenuView({
+  categories,
+  settings,
+  packages = [],
+}: {
+  categories: Category[];
+  settings: ShopSettings;
+  packages?: CateringPackage[];
+}) {
   const [query, setQuery] = useState('');
   const [activeCat, setActiveCat] = useState(categories[0]?.id);
   const [opened, setOpened] = useState<Item | null>(null);
@@ -197,11 +205,11 @@ export function MenuView({ categories, settings }: { categories: Category[]; set
 
         {/* desktop: live order panel */}
         <aside className="hidden lg:sticky lg:top-6 lg:block lg:self-start lg:pt-10">
-          <CartPanel categories={categories} settings={settings} />
+          <CartPanel categories={categories} packages={packages} settings={settings} />
         </aside>
       </div>
 
-      <CartBar categories={categories} open={settings.is_open} className="lg:hidden" />
+      <CartBar categories={categories} packages={packages} open={settings.is_open} className="lg:hidden" />
       {opened && <ItemSheet item={opened} open={settings.is_open} onClose={() => setOpened(null)} />}
     </div>
   );
@@ -210,8 +218,7 @@ export function MenuView({ categories, settings }: { categories: Category[]; set
 /* hero ------------------------------------------------------------------- */
 
 function Hero({ settings: s, dishes, sections, plate }: { settings: ShopSettings; dishes: number; sections: number; plate?: string }) {
-  const { cart } = useCart();
-  const count = Object.values(cart).reduce((a, b) => a + b, 0);
+  const { totalCount: count } = useCart();
   const chip = 'inline-flex items-center gap-2 rounded-full border border-paper/15 bg-paper/[.07] px-3.5 py-1.5 text-[13px] backdrop-blur';
 
   return (
@@ -400,13 +407,16 @@ function PlainRow({ item, open, onOpen }: { item: Item; open: boolean; onOpen: (
 
 /* cart ------------------------------------------------------------------- */
 
-function useCartLines(categories: Category[]) {
-  const { cart } = useCart();
+function useCartLines(categories: Category[], packages: CateringPackage[]) {
+  const { cart, packages: pkgCart, setPackage } = useCart();
   return useMemo(() => {
     const byId = new Map<number, Item>();
     categories.forEach((c) => c.items.forEach((i) => byId.set(i.id, i)));
+    const byPkg = new Map(packages.map((p) => [p.id, p]));
     const lines: { item: Item; qty: number }[] = [];
-    let count = 0, total = 0;
+    const packageLines: { pkg: CateringPackage; qty: number }[] = [];
+    let count = 0,
+      total = 0;
     for (const [id, q] of Object.entries(cart)) {
       const item = byId.get(Number(id));
       if (!item?.available) continue;
@@ -414,14 +424,29 @@ function useCartLines(categories: Category[]) {
       count += q;
       total += q * item.price;
     }
-    return { lines, count, total };
-  }, [cart, categories]);
+    for (const [id, q] of Object.entries(pkgCart)) {
+      const pkg = byPkg.get(Number(id));
+      if (!pkg?.available) continue;
+      packageLines.push({ pkg, qty: q });
+      count += q;
+      total += q * pkg.price;
+    }
+    return { lines, packageLines, count, total, setPackage };
+  }, [cart, pkgCart, categories, packages, setPackage]);
 }
 
 /** Desktop side panel: the order, always in view. */
-function CartPanel({ categories, settings: s }: { categories: Category[]; settings: ShopSettings }) {
+function CartPanel({
+  categories,
+  packages,
+  settings: s,
+}: {
+  categories: Category[];
+  packages: CateringPackage[];
+  settings: ShopSettings;
+}) {
   const { set, clear } = useCart();
-  const { lines, count, total } = useCartLines(categories);
+  const { lines, packageLines, count, total, setPackage } = useCartLines(categories, packages);
   const short = Math.max(0, s.min_order - total);
   const pct = Math.min(100, (total / Math.max(1, s.min_order)) * 100);
 
@@ -442,7 +467,7 @@ function CartPanel({ categories, settings: s }: { categories: Category[]; settin
         {s.is_open ? <span>Delivered hot in about <b className="font-semibold text-ink">{s.eta_minutes} min</b></span> : <span>{s.closed_message || 'Closed right now'}</span>}
       </div>
 
-      {lines.length === 0 ? (
+      {lines.length === 0 && packageLines.length === 0 ? (
         <div className="px-6 py-12 text-center">
           <div className="mx-auto grid size-20 place-items-center rounded-full border-[10px] border-paper-2 bg-mustard-soft">
             <Bag className="size-6 text-ink-2" />
@@ -453,6 +478,21 @@ function CartPanel({ categories, settings: s }: { categories: Category[]; settin
       ) : (
         <>
           <ul className="no-scrollbar flex-1 space-y-4 overflow-y-auto px-6 py-5">
+            {packageLines.map(({ pkg, qty }) => (
+              <li key={`p-${pkg.id}`} className="flex animate-rise items-center gap-3">
+                {pkg.image ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={thumb(pkg.image, 64)} alt="" className="size-12 shrink-0 rounded-[14px] object-cover" />
+                ) : (
+                  <span className="grid size-12 shrink-0 place-items-center rounded-[14px] bg-green text-sm text-paper">A</span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[15px] font-semibold">{pkg.name}</p>
+                  <p className="text-[13px] tabular-nums text-muted">{br(pkg.price * qty)}</p>
+                </div>
+                <Stepper qty={qty} onChange={(n) => setPackage(pkg.id, n)} label={pkg.name} light />
+              </li>
+            ))}
             {lines.map(({ item, qty }) => (
               <li key={item.id} className="flex animate-rise items-center gap-3">
                 {item.image ? (
@@ -503,10 +543,10 @@ function CartPanel({ categories, settings: s }: { categories: Category[]; settin
   );
 }
 
-export function CartBar({ categories, open, fallback, className = '' }: {
-  categories: Category[]; open: boolean; fallback?: React.ReactNode; className?: string;
+export function CartBar({ categories, packages = [], open, fallback, className = '' }: {
+  categories: Category[]; packages?: CateringPackage[]; open: boolean; fallback?: React.ReactNode; className?: string;
 }) {
-  const { count, total } = useCartLines(categories);
+  const { count, total } = useCartLines(categories, packages);
 
   const [bumpKey, setBumpKey] = useState(0);
   const prev = useRef(count);

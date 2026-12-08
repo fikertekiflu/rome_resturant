@@ -60,7 +60,7 @@ export function ItemSheet({ item, open, onClose }: { item: Item; open: boolean; 
                 <output className="w-6 text-center font-semibold tabular-nums">{qty}</output>
                 <button className="grid h-full w-12 place-items-center" onClick={() => setQty(Math.min(30, qty + 1))} aria-label="More"><Plus className="size-4" /></button>
               </div>
-              <button onClick={confirm} className="btn btn-ink h-[54px] flex-1 rounded-[14px] text-base">
+              <button onClick={confirm} className="btn btn-ink h-[54px] flex-1 rounded-[14px] text-base active:scale-[.98]">
                 {already ? 'Update' : 'Add'} · {br(qty * item.price)}
               </button>
             </div>

@@ -144,11 +144,25 @@ function Body({ order, settings }: { order: PublicOrder; settings: ShopSettings 
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={thumb(l.image, 36)} alt="" className="size-9 shrink-0 rounded-lg object-cover" />
               )}
-              <span><span className="mr-1.5 tabular-nums text-muted">{l.qty}×</span>{l.name}</span>
+              <span>
+                <span className="mr-1.5 tabular-nums text-muted">{l.qty}×</span>
+                {l.name}
+                {(l.kind === 'package' || l.package_id != null) && (
+                  <span className="ml-1.5 text-[10px] font-semibold uppercase tracking-wide text-green">Agelgel</span>
+                )}
+              </span>
             </span>
             <span className="tabular-nums">{br(l.qty * l.price)}</span>
           </div>
         ))}
+        {(order.people || order.event_date) && (
+          <div className="border-b border-dashed border-line py-2.5 text-ink-2">
+            Agelgel
+            {order.people ? ` · ${order.people} people` : ''}
+            {order.event_date ? ` · ${order.event_date}` : ''}
+            {order.event_time ? ` ${order.event_time}` : ''}
+          </div>
+        )}
         <div className="flex justify-between gap-3 border-b border-dashed border-line py-2.5">
           <span>Delivery to {order.area}</span><span className="tabular-nums">{br(order.delivery_fee)}</span>
         </div>

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useToast } from '@/components/toast';
 import { PageHead } from './shell';
 import { Switch } from './menu-editor';
+import { Skeleton } from './skeleton';
 import { api } from '@/lib/format';
 import type { ShopSettings } from '@/lib/types';
 
@@ -45,7 +46,20 @@ export function SettingsForm() {
     router.refresh();
   }
 
-  if (!s) return <><PageHead title="Settings" /><p className="py-16 text-center text-muted">Loading…</p></>;
+  if (!s) {
+    return (
+      <>
+        <PageHead title="Settings" />
+        <div className="mx-auto max-w-3xl space-y-4 px-5">
+          <Skeleton className="h-24 w-full rounded-2xl" />
+          <Skeleton className="h-12 w-full rounded-xl" />
+          <Skeleton className="h-12 w-full rounded-xl" />
+          <Skeleton className="h-12 w-full rounded-xl" />
+          <Skeleton className="h-12 w-3/4 rounded-xl" />
+        </div>
+      </>
+    );
+  }
 
   const num = (k: 'delivery_fee' | 'min_order' | 'eta_minutes') => ({
     value: String(s[k]),
