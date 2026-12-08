@@ -1,12 +1,13 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { Camera, Close, Phone, Plus } from '@/components/icons';
+import { Bell, Camera, Close, Phone, Plus, Tray } from '@/components/icons';
 import { shrinkImage } from '@/lib/resize';
 import { useToast } from '@/components/toast';
+import { askPermission, permission, type Permission } from '@/lib/notify';
 import { PageHead } from './shell';
 import { useLive } from './live';
 import { Switch } from './menu-editor';
-import { api, br, minutesAgo, prettyPhone, thumb } from '@/lib/format';
+import { api, br, clock, minutesAgo, prettyPhone, thumb } from '@/lib/format';
 import type { CateringPackage, CateringRequest, CateringStatus } from '@/lib/types';
 
 type View = 'requests' | 'packages';
@@ -57,15 +58,15 @@ export function CateringBoard() {
   };
   const list = tab === 'done' ? history ?? [] : catering.filter((r) => r.status === tab);
 
-  async function setStatus(r: CateringRequest, status: CateringStatus) {
+  async function setStatus(r: CateringRequest, status: CateringStatus, reason?: string) {
     try {
       const { request } = await api<{ request: CateringRequest }>(`/api/admin/catering/requests/${r.id}`, {
         method: 'PATCH',
-        body: { status },
+        body: { status, reason },
       });
       upsertCatering(request);
       if (status === 'done' || status === 'cancelled') {
-        setHistory((h) => (h ? [request, ...h.filter((x) => x.id !== request.id)] : h));
+        setHistory((h) => (h ? [request, ...h.filter((x) => x.id !== request.id)] : [request]));
       }
     } catch (err) {
       toast((err as Error).message, true);
@@ -77,22 +78,33 @@ export function CateringBoard() {
       <PageHead
         title="Catering"
         sub={
-          <span className="inline-flex items-center gap-1.5">
+          <span className="inline-flex items-center gap-1.5 md:hidden">
             <span className={`size-1.5 rounded-full ${connected ? 'bg-green' : 'bg-mustard'}`} />
             {connected ? 'Live' : 'Reconnecting…'}
           </span>
         }
         right={
-          view === 'packages' ? (
-            <button
-              className="btn btn-ink btn-sm"
-              onClick={() =>
-                setDraft({ name: '', name_am: '', description: '', serves: '10', price: '', image: '', available: true })
-              }
-            >
-              <Plus className="size-4" /> Add package
-            </button>
-          ) : null
+          <div className="flex items-center gap-2">
+            <AlertsButton />
+            {view === 'packages' && (
+              <button
+                className="btn btn-ink btn-sm"
+                onClick={() =>
+                  setDraft({
+                    name: '',
+                    name_am: '',
+                    description: '',
+                    serves: '10',
+                    price: '',
+                    image: '',
+                    available: true,
+                  })
+                }
+              >
+                <Plus className="size-4" /> Add
+              </button>
+            )}
+          </div>
         }
       />
 
@@ -100,21 +112,21 @@ export function CateringBoard() {
         <div className="mx-auto flex max-w-3xl px-3">
           {(
             [
-              ['requests', 'Requests'],
-              ['packages', 'Packages'],
+              ['requests', 'Requests', counts.new],
+              ['packages', 'Packages', 0],
             ] as const
-          ).map(([key, label]) => (
+          ).map(([key, label, n]) => (
             <button
               key={key}
               onClick={() => setView(key)}
-              className={`flex flex-1 items-center justify-center border-b-2 py-3 text-sm ${
+              className={`flex flex-1 items-center justify-center gap-1.5 border-b-2 py-3 text-sm ${
                 view === key ? 'border-ink font-semibold text-ink' : 'border-transparent text-muted'
               }`}
             >
               {label}
-              {key === 'requests' && counts.new > 0 && (
-                <span className="ml-1.5 grid h-5 min-w-5 place-items-center rounded-full bg-red px-1 text-[11px] font-semibold text-white">
-                  {counts.new}
+              {n > 0 && (
+                <span className="grid h-5 min-w-5 place-items-center rounded-full bg-red px-1 text-[11px] font-semibold text-white">
+                  {n}
                 </span>
               )}
             </button>
@@ -124,7 +136,7 @@ export function CateringBoard() {
 
       {view === 'requests' ? (
         <>
-          <div className="sticky top-[49px] z-20 border-b border-line bg-paper">
+          <div className="sticky top-[49px] z-20 border-b border-line bg-paper/95 backdrop-blur">
             <div className="mx-auto flex max-w-3xl px-3">
               {(
                 [
@@ -162,75 +174,39 @@ export function CateringBoard() {
             {tab === 'done' && !history ? (
               <p className="col-span-full py-16 text-center text-muted">Loading…</p>
             ) : list.length === 0 ? (
-              <div className="col-span-full px-6 py-16 text-center text-muted">
-                <p className="mb-1 font-serif text-xl text-ink">
-                  {tab === 'new' ? 'No new catering requests' : tab === 'confirmed' ? 'Nothing confirmed yet' : 'No finished requests'}
-                </p>
-                {tab === 'new' && 'Keep this open — you’ll hear a chime when one arrives.'}
-              </div>
+              <Empty tab={tab} />
             ) : (
-              list.map((r) => <RequestCard key={r.id} request={r} onStatus={setStatus} />)
+              list.map((r) => <RequestTicket key={r.id} request={r} onStatus={setStatus} />)
             )}
           </div>
         </>
       ) : (
-        <div className="mx-auto max-w-3xl px-5 pt-4">
-          {!packages && <p className="py-16 text-center text-muted">Loading…</p>}
-          {packages?.length === 0 && <p className="py-16 text-center text-muted">No packages yet.</p>}
-          {packages?.map((p) => (
-            <div key={p.id} className="flex items-center gap-3 border-b border-line-soft py-3 last:border-0">
-              <button
-                className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                onClick={() =>
-                  setDraft({
-                    id: p.id,
-                    name: p.name,
-                    name_am: p.name_am,
-                    description: p.description,
-                    serves: String(p.serves),
-                    price: String(p.price),
-                    image: p.image,
-                    available: p.available,
-                  })
-                }
-              >
-                {p.image ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={thumb(p.image, 48)}
-                    alt=""
-                    className={`size-12 shrink-0 rounded-lg object-cover ${p.available ? '' : 'opacity-50 grayscale'}`}
-                  />
-                ) : (
-                  <span className="grid size-12 shrink-0 place-items-center rounded-lg border border-dashed border-line text-muted">
-                    <Camera className="size-[18px]" />
-                  </span>
-                )}
-                <span className="min-w-0">
-                  <span className={`block truncate font-medium ${p.available ? '' : 'text-muted line-through'}`}>{p.name}</span>
-                  <span className="text-sm tabular-nums text-muted">
-                    {br(p.price)} · ~{p.serves} people
-                  </span>
-                </span>
-              </button>
-              <Switch
-                on={p.available}
-                onChange={async () => {
-                  try {
-                    const { package: next } = await api<{ package: CateringPackage }>(
-                      `/api/admin/catering/packages/${p.id}`,
-                      { method: 'PATCH', body: { available: !p.available } }
-                    );
-                    setPackages((list) => list!.map((x) => (x.id === next.id ? next : x)));
-                  } catch (err) {
-                    toast((err as Error).message, true);
-                  }
-                }}
-                label={`${p.name} available`}
-              />
-            </div>
-          ))}
-        </div>
+        <PackagesPanel
+          packages={packages}
+          onEdit={(p) =>
+            setDraft({
+              id: p.id,
+              name: p.name,
+              name_am: p.name_am,
+              description: p.description,
+              serves: String(p.serves),
+              price: String(p.price),
+              image: p.image,
+              available: p.available,
+            })
+          }
+          onToggle={async (p) => {
+            try {
+              const { package: next } = await api<{ package: CateringPackage }>(
+                `/api/admin/catering/packages/${p.id}`,
+                { method: 'PATCH', body: { available: !p.available } }
+              );
+              setPackages((list) => list!.map((x) => (x.id === next.id ? next : x)));
+            } catch (err) {
+              toast((err as Error).message, true);
+            }
+          }}
+        />
       )}
 
       {draft && (
@@ -247,47 +223,225 @@ export function CateringBoard() {
   );
 }
 
-function RequestCard({
+function Empty({ tab }: { tab: ReqTab }) {
+  const text = {
+    new: ['No new catering requests', 'Keep this screen open — you’ll hear a chime when one arrives.'],
+    confirmed: ['Nothing confirmed yet', 'Accepted requests show up here until the event is done.'],
+    done: ['No finished requests yet', ''],
+  }[tab];
+  return (
+    <div className="col-span-full px-6 py-16 text-center text-muted">
+      <div className="mx-auto mb-4 grid size-14 place-items-center rounded-full bg-paper-2 text-ink-2">
+        <Tray className="size-6" />
+      </div>
+      <p className="mb-1 font-serif text-xl text-ink">{text[0]}</p>
+      {text[1]}
+    </div>
+  );
+}
+
+function AlertsButton() {
+  const { sound, setSound } = useLive();
+  const [perm, setPerm] = useState<Permission>('unsupported');
+  useEffect(() => setPerm(permission()), []);
+  const on = sound && (perm === 'granted' || perm === 'unsupported' || perm === 'denied');
+
+  async function click() {
+    if (on) return setSound(false);
+    setSound(true);
+    setPerm(await askPermission());
+  }
+
+  return (
+    <button
+      onClick={click}
+      aria-pressed={on}
+      className={`btn btn-sm gap-1.5 ${on ? 'border border-green bg-green-soft text-green' : 'btn-ink'}`}
+    >
+      <Bell className="size-4" />
+      {on ? 'Alerts on' : 'Alerts'}
+    </button>
+  );
+}
+
+function RequestTicket({
   request: r,
   onStatus,
 }: {
   request: CateringRequest;
-  onStatus: (r: CateringRequest, status: CateringStatus) => void;
+  onStatus: (r: CateringRequest, status: CateringStatus, reason?: string) => void;
 }) {
+  const [busy, setBusy] = useState(false);
+  const [, tick] = useState(0);
   const next = NEXT[r.status];
+  const isNew = r.status === 'new';
+  const done = r.status === 'done' || r.status === 'cancelled';
+
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 30_000);
+    return () => clearInterval(t);
+  }, []);
+
+  async function move(status: CateringStatus, reason?: string) {
+    setBusy(true);
+    try {
+      await onStatus(r, status, reason);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function cancel() {
+    const reason = window.prompt(`Cancel catering #${r.id}? Reason:`, '');
+    if (reason !== null) move('cancelled', reason);
+  }
+
+  const eventLabel = [r.event_date, r.event_time].filter(Boolean).join(' · ');
+
   return (
-    <article className="rounded-[16px] border border-line bg-card p-4">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="font-serif text-xl font-medium">#{r.id}</p>
-          <p className="text-sm text-muted">{minutesAgo(r.created_at)} · {r.code}</p>
+    <article
+      className={`overflow-hidden rounded-2xl border bg-card ${
+        isNew ? 'border-ink shadow-[0_2px_0_var(--color-ink)]' : 'border-line'
+      }`}
+    >
+      <header className="flex items-baseline justify-between gap-3 px-4 pt-3.5">
+        <div className="flex items-baseline gap-2">
+          <span className="font-serif text-2xl font-medium tabular-nums">#{r.id}</span>
+          {isNew && (
+            <span className="rounded bg-mustard px-1.5 py-px text-[11px] font-semibold uppercase tracking-wide text-ink">
+              New
+            </span>
+          )}
+          {r.status === 'confirmed' && (
+            <span className="rounded bg-green-soft px-1.5 py-px text-[11px] font-semibold uppercase tracking-wide text-green">
+              Confirmed
+            </span>
+          )}
+          {r.status === 'done' && <span className="text-xs font-medium text-green">Done</span>}
+          {r.status === 'cancelled' && <span className="text-xs font-medium text-red">Cancelled</span>}
         </div>
-        <a href={`tel:${r.phone}`} className="btn btn-sm btn-line">
-          <Phone className="size-4" /> {prettyPhone(r.phone)}
-        </a>
+        <span className="text-[13px] text-muted" title={clock(r.created_at)}>
+          {done ? clock(r.created_at) : minutesAgo(r.created_at)}
+        </span>
+      </header>
+
+      <div className="px-4 pb-3 pt-2">
+        <p className="font-medium">{r.customer_name}</p>
+        <p className="text-sm text-ink-2">
+          {r.area}
+          <span className="text-muted"> · {r.people} people</span>
+        </p>
+        <p className="mt-1 text-sm font-medium text-ink">{eventLabel || 'Date TBD'}</p>
+        <div className="mt-2.5">
+          <a href={`tel:${r.phone}`} className="btn btn-line btn-sm gap-1.5 tabular-nums">
+            <Phone className="size-4" />
+            {prettyPhone(r.phone)}
+          </a>
+        </div>
       </div>
-      <p className="mt-3 font-semibold">{r.customer_name}</p>
-      <p className="text-sm text-ink-2">
-        {r.area} · {r.people} people · {r.event_date}
-        {r.event_time ? ` · ${r.event_time}` : ''}
-      </p>
-      <p className="mt-2 text-sm">
-        <span className="font-medium">{r.package_name}</span>
-        {r.package_price > 0 && <span className="text-muted"> · {br(r.package_price)}</span>}
-      </p>
-      {r.notes && <p className="mt-2 rounded-[10px] bg-paper-2 px-3 py-2 text-sm text-ink-2">{r.notes}</p>}
-      <p className="mt-2 text-xs uppercase tracking-[.12em] text-muted">Pay {r.payment}</p>
-      {next && (
-        <button className="btn btn-ink mt-4 w-full" onClick={() => onStatus(r, next.to)}>
-          {next.label}
-        </button>
+
+      <div className="mx-4 border-t border-dashed border-line py-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-[.12em] text-muted">Package</p>
+            <p className="mt-0.5 font-medium leading-snug">{r.package_name}</p>
+          </div>
+          {r.package_price > 0 && (
+            <span className="shrink-0 text-base font-semibold tabular-nums">{br(r.package_price)}</span>
+          )}
+        </div>
+      </div>
+
+      {r.notes && (
+        <p className="mx-4 mb-2 rounded-lg bg-mustard-soft px-3 py-2 text-sm">
+          <span className="font-semibold">Note: </span>
+          {r.notes}
+        </p>
       )}
-      {r.status === 'new' && (
-        <button className="btn btn-line mt-2 w-full text-red" onClick={() => onStatus(r, 'cancelled')}>
-          Cancel
-        </button>
+      {r.status === 'cancelled' && r.cancel_reason && (
+        <p className="mx-4 mb-2 text-sm text-red">Reason: {r.cancel_reason}</p>
+      )}
+
+      <div className="flex items-center justify-between border-t border-line-soft px-4 py-3 text-sm">
+        <span className="text-muted">
+          {r.code} · {r.payment === 'telebirr' ? 'telebirr' : 'Cash'}
+        </span>
+        {r.package_price > 0 && <span className="font-semibold tabular-nums text-ink">{br(r.package_price)}</span>}
+      </div>
+
+      {!done && (
+        <div className="flex gap-2 px-4 pb-4">
+          {next && (
+            <button
+              onClick={() => move(next.to)}
+              disabled={busy}
+              className={`btn flex-1 ${isNew ? 'btn-green' : 'btn-ink'}`}
+            >
+              {busy ? 'Saving…' : next.label}
+            </button>
+          )}
+          {r.status !== 'cancelled' && (
+            <button onClick={cancel} disabled={busy} className="btn btn-line px-4 text-red">
+              Cancel
+            </button>
+          )}
+        </div>
       )}
     </article>
+  );
+}
+
+function PackagesPanel({
+  packages,
+  onEdit,
+  onToggle,
+}: {
+  packages: CateringPackage[] | null;
+  onEdit: (p: CateringPackage) => void;
+  onToggle: (p: CateringPackage) => void;
+}) {
+  return (
+    <div className="mx-auto max-w-3xl px-5 pt-4">
+      {!packages && <p className="py-16 text-center text-muted">Loading…</p>}
+      {packages?.length === 0 && (
+        <div className="px-6 py-16 text-center text-muted">
+          <p className="mb-1 font-serif text-xl text-ink">No packages yet</p>
+          Add an agelgel tray customers can request.
+        </div>
+      )}
+      <div className="space-y-2.5">
+        {packages?.map((p) => (
+          <div
+            key={p.id}
+            className="flex items-center gap-3 rounded-[16px] border border-line-soft bg-card p-2.5"
+          >
+            <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => onEdit(p)}>
+              {p.image ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={thumb(p.image, 80)}
+                  alt=""
+                  className={`size-14 shrink-0 rounded-[12px] object-cover ${p.available ? '' : 'opacity-50 grayscale'}`}
+                />
+              ) : (
+                <span className="grid size-14 shrink-0 place-items-center rounded-[12px] border border-dashed border-line text-muted">
+                  <Camera className="size-[18px]" />
+                </span>
+              )}
+              <span className="min-w-0">
+                <span className={`block truncate font-medium ${p.available ? '' : 'text-muted line-through'}`}>
+                  {p.name}
+                </span>
+                <span className="text-sm tabular-nums text-muted">
+                  {br(p.price)} · ~{p.serves} people
+                </span>
+              </span>
+            </button>
+            <Switch on={p.available} onChange={() => onToggle(p)} label={`${p.name} available`} />
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -308,9 +462,12 @@ function PackageSheet({
   const isNew = !d.id;
   const preview = photo?.url ?? (dropPhoto ? '' : d.image);
 
-  useEffect(() => () => {
-    if (photo) URL.revokeObjectURL(photo.url);
-  }, [photo]);
+  useEffect(
+    () => () => {
+      if (photo) URL.revokeObjectURL(photo.url);
+    },
+    [photo]
+  );
 
   async function pick(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -405,6 +562,7 @@ function PackageSheet({
             <label className="flex aspect-[4/3] w-full cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-line bg-card text-ink-2">
               <Camera className="size-7" />
               <span className="font-medium">Add a photo</span>
+              <span className="text-sm text-muted">Shows on the catering page</span>
               <input type="file" accept="image/*" className="sr-only" onChange={pick} />
             </label>
           )}

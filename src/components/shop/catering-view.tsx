@@ -1,14 +1,11 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Chevron, Phone } from '@/components/icons';
+import { Back, Check, Chevron, Phone, Tray } from '@/components/icons';
 import { useToast } from '@/components/toast';
-import { SubHeader } from './sub-header';
+import { Reveal } from './decor';
 import { api, br, thumb } from '@/lib/format';
 import type { CateringPackage, Payment, ShopSettings } from '@/lib/types';
-
-const pill =
-  'inline-flex h-14 items-center justify-center gap-2 rounded-full px-8 text-[13px] font-semibold uppercase tracking-[.14em] transition active:scale-[.98]';
 
 type Form = {
   name: string;
@@ -21,6 +18,8 @@ type Form = {
   payment: Payment;
 };
 
+type Step = 'browse' | 'details';
+
 export function CateringView({
   packages,
   settings,
@@ -29,7 +28,8 @@ export function CateringView({
   settings: ShopSettings;
 }) {
   const toast = useToast();
-  const [selected, setSelected] = useState<number | null>(null);
+  const [step, setStep] = useState<Step>('browse');
+  const [selected, setSelected] = useState<number | 'custom' | null>(null);
   const [form, setForm] = useState<Form>({
     name: '',
     phone: '',
@@ -50,12 +50,14 @@ export function CateringView({
   }, []);
 
   const pkg = useMemo(
-    () => (selected == null ? null : packages.find((p) => p.id === selected) ?? null),
+    () => (typeof selected === 'number' ? packages.find((p) => p.id === selected) ?? null : null),
     [packages, selected]
   );
 
+  const plate = pkg?.image || packages.find((p) => p.image)?.image;
+
   useEffect(() => {
-    if (pkg) setForm((f) => ({ ...f, people: f.people || String(pkg.serves) }));
+    if (pkg) setForm((f) => ({ ...f, people: String(pkg.serves) }));
   }, [pkg]);
 
   const field = (k: keyof Form) => ({
@@ -64,8 +66,15 @@ export function CateringView({
       setForm({ ...form, [k]: e.target.value }),
   });
 
+  function choose(id: number | 'custom') {
+    setSelected(id);
+    setStep('details');
+    requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (selected == null) return toast('Pick a package first.', true);
     setSending(true);
     try {
       const res = await api<{ code: string; id: number }>('/api/catering', {
@@ -73,13 +82,14 @@ export function CateringView({
         body: {
           ...form,
           people: parseInt(form.people, 10) || 0,
-          package_id: selected,
+          package_id: typeof selected === 'number' ? selected : null,
         },
       });
       const { notes, payment, people, event_date, event_time, ...customer } = form;
       void notes; void payment; void people; void event_date; void event_time;
       localStorage.setItem('rome_customer', JSON.stringify(customer));
       setDone(res);
+      window.scrollTo({ top: 0 });
     } catch (err) {
       toast((err as Error).message, true);
       setSending(false);
@@ -89,24 +99,36 @@ export function CateringView({
   if (done) {
     return (
       <div className="min-h-screen bg-paper">
-        <SubHeader title="Catering" back="/" />
-        <div className="mx-auto max-w-[560px] px-5 py-14 text-center">
-          <div className="mx-auto grid size-16 place-items-center rounded-full bg-green text-white">
-            <Check className="size-7" />
+        <TopBar phone={settings.phone} />
+        <div className="mx-auto max-w-[440px] px-5 pb-16 pt-10 text-center">
+          <div className="mx-auto grid size-[72px] place-items-center rounded-full bg-green text-white shadow-[0_16px_40px_-16px_rgba(31,74,46,.6)]">
+            <Check className="size-8" />
           </div>
-          <h1 className="mt-6 font-serif text-[32px] font-medium tracking-[-.02em]">Request sent</h1>
-          <p className="mt-3 text-[17px] leading-relaxed text-ink-2">
-            We got your catering request <span className="font-semibold text-ink">#{done.id}</span>
-            {pkg ? ` for ${pkg.name}` : ''}. We’ll call you to confirm the menu and timing.
+          <p className="mt-8 font-script text-[36px] leading-none text-green">Received</p>
+          <h1 className="mt-2 text-[34px] font-bold tracking-[-.03em]">We’ll call you</h1>
+          <p className="mt-3 text-[16px] leading-relaxed text-ink-2">
+            Request <span className="font-semibold text-ink">#{done.id}</span>
+            {pkg ? ` · ${pkg.name}` : ''} is with the kitchen. Nothing is cooked until we confirm together.
           </p>
-          <p className="mt-4 text-sm text-muted">Reference {done.code}</p>
-          <div className="mt-9 flex flex-col items-center gap-3">
+          <div className="mt-6 rounded-[20px] border border-line-soft bg-card px-4 py-3.5 text-left text-sm">
+            <div className="flex justify-between gap-3">
+              <span className="text-muted">Reference</span>
+              <span className="font-semibold tabular-nums">{done.code}</span>
+            </div>
+            {pkg && (
+              <div className="mt-2 flex justify-between gap-3 border-t border-line-soft pt-2">
+                <span className="text-muted">Estimate</span>
+                <span className="font-semibold tabular-nums">{br(pkg.price)}</span>
+              </div>
+            )}
+          </div>
+          <div className="mt-8 flex flex-col gap-2.5">
             {settings.phone && (
-              <a href={`tel:${settings.phone}`} className={`${pill} w-full max-w-[280px] bg-green text-white`}>
-                <Phone className="size-4" /> Call us
+              <a href={`tel:${settings.phone}`} className="btn btn-green h-14 rounded-full text-base">
+                <Phone className="size-4" /> Call the restaurant
               </a>
             )}
-            <Link href="/" className={`${pill} w-full max-w-[280px] bg-card text-ink`}>
+            <Link href="/" className="btn btn-line h-14 rounded-full text-base">
               Back home
             </Link>
           </div>
@@ -116,156 +138,440 @@ export function CateringView({
   }
 
   return (
-    <div className="min-h-screen bg-paper pb-28">
-      <SubHeader title="Catering" back="/" />
+    <div className="min-h-screen bg-paper">
+      <Hero settings={settings} plate={plate} count={packages.length} />
 
-      <section className="mx-auto max-w-[720px] px-5 pt-4">
-        <p className="font-script text-[34px] leading-none text-green">Agelgel</p>
-        <h1 className="mt-2 text-[32px] font-bold leading-[1.08] tracking-[-.03em] md:text-[40px]">
-          Trays for gatherings
-        </h1>
-        <p className="mt-3 max-w-lg text-[16px] leading-relaxed text-ink-2">
-          Order agelgel for birthdays, meetings and family events. Pick a package or tell us what you need —
-          we confirm by phone before cooking.
-        </p>
-      </section>
+      {step === 'browse' ? (
+        <Browse packages={packages} settings={settings} onChoose={choose} />
+      ) : (
+        <Details
+          pkg={pkg}
+          custom={selected === 'custom'}
+          form={form}
+          field={field}
+          setForm={setForm}
+          sending={sending}
+          settings={settings}
+          onBack={() => {
+            setStep('browse');
+            requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
+          }}
+          onSubmit={submit}
+        />
+      )}
+    </div>
+  );
+}
 
-      <section className="mx-auto mt-8 max-w-[720px] px-5">
-        <h2 className="text-[13px] font-semibold uppercase tracking-[.14em] text-muted">Packages</h2>
-        <div className="mt-3 space-y-3">
-          {packages.length === 0 && (
-            <p className="rounded-[18px] border border-line bg-card px-5 py-8 text-center text-muted">
-              Packages coming soon — send a custom request below, or call us.
-            </p>
+function TopBar({ phone }: { phone?: string }) {
+  return (
+    <div className="mx-auto max-w-[1320px] md:px-3 md:pt-3 lg:px-8">
+      <header className="relative overflow-hidden rounded-b-[28px] bg-ink text-paper md:rounded-[28px]">
+        <div className="relative flex items-center justify-between px-4 py-3.5 md:px-8">
+          <Link href="/" aria-label="Home" className="grid size-11 place-items-center rounded-full bg-paper/10">
+            <Back className="size-5" />
+          </Link>
+          <Link href="/" className="inline-flex items-baseline text-[22px] font-bold tracking-[-.04em]">
+            Rome<span className="-ml-0.5 font-script text-[26px] font-normal tracking-normal text-mustard">cafe</span>
+          </Link>
+          {phone ? (
+            <a href={`tel:${phone}`} aria-label="Call" className="grid size-11 place-items-center rounded-full bg-paper/10">
+              <Phone className="size-5" />
+            </a>
+          ) : (
+            <span className="size-11" />
           )}
-          {packages.map((p) => {
-            const on = selected === p.id;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setSelected(on ? null : p.id)}
-                className={`flex w-full gap-4 rounded-[20px] border p-3.5 text-left transition ${
-                  on ? 'border-green bg-green-soft/40 ring-1 ring-green' : 'border-line bg-card hover:border-ink/20'
-                }`}
-              >
-                {p.image ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={thumb(p.image, 120)}
-                    alt=""
-                    className="size-[88px] shrink-0 rounded-[14px] object-cover"
-                  />
-                ) : (
-                  <div className="grid size-[88px] shrink-0 place-items-center rounded-[14px] bg-paper-2 text-sm text-muted">
-                    Tray
-                  </div>
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="font-bold tracking-[-.02em]">{p.name}</p>
-                      {p.name_am && <p className="font-ethiopic text-sm text-muted">{p.name_am}</p>}
-                    </div>
-                    <span className="shrink-0 text-sm font-semibold tabular-nums">{br(p.price)}</span>
-                  </div>
-                  <p className="mt-1.5 text-sm leading-snug text-ink-2">{p.description}</p>
-                  <p className="mt-2 text-[12px] font-semibold uppercase tracking-[.12em] text-green">
-                    Serves about {p.serves}
-                  </p>
-                </div>
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => setSelected(null)}
-            className={`flex w-full items-center justify-between rounded-[20px] border px-5 py-4 text-left transition ${
-              selected == null ? 'border-green bg-green-soft/40 ring-1 ring-green' : 'border-line bg-card'
-            }`}
-          >
-            <div>
-              <p className="font-bold">Custom request</p>
-              <p className="mt-0.5 text-sm text-ink-2">Tell us headcount and what you’d like on the tray.</p>
-            </div>
-            <Chevron className="size-4 text-muted" />
-          </button>
         </div>
-      </section>
+      </header>
+    </div>
+  );
+}
 
-      <form id="request" onSubmit={submit} className="mx-auto mt-10 max-w-[560px] space-y-4 px-5">
-        <h2 className="text-[13px] font-semibold uppercase tracking-[.14em] text-muted">Your details</h2>
-        {pkg && (
-          <p className="rounded-[14px] bg-paper-2 px-4 py-3 text-sm text-ink-2">
-            Selected: <span className="font-semibold text-ink">{pkg.name}</span> · {br(pkg.price)}
-          </p>
+function Hero({
+  settings: s,
+  plate,
+  count,
+}: {
+  settings: ShopSettings;
+  plate?: string;
+  count: number;
+}) {
+  const chip =
+    'inline-flex items-center gap-2 rounded-full border border-paper/15 bg-paper/[.07] px-3 py-1.5 text-[12px] backdrop-blur sm:text-[13px]';
+
+  return (
+    <div className="mx-auto max-w-[1320px] md:px-3 md:pt-3 lg:px-8">
+      <header className="relative overflow-hidden rounded-b-[32px] bg-ink text-paper md:rounded-[32px]">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src="/landing/kitchen.jpg" alt="" className="absolute inset-0 size-full object-cover opacity-40" />
+        <div className="absolute inset-0 bg-gradient-to-t from-ink via-ink/80 to-ink/35" />
+
+        {plate && (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute -right-16 bottom-[-20px] size-[140px] opacity-90 sm:-right-10 sm:bottom-6 sm:size-[180px] md:right-8 md:top-1/2 md:size-[240px] md:-translate-y-1/2 md:opacity-100"
+          >
+            <div className="absolute inset-[-12px] rounded-full border border-dashed border-paper/20" />
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={thumb(plate, 320)}
+              alt=""
+              className="size-full animate-spin-slow rounded-full object-cover shadow-[0_24px_50px_-18px_rgba(0,0,0,.75)] ring-[5px] ring-paper/90"
+            />
+          </div>
         )}
 
-        <label className="block">
-          <span className="label">Name</span>
-          <input required className="input" autoComplete="name" {...field('name')} />
-        </label>
-        <label className="block">
-          <span className="label">Phone</span>
-          <input required className="input" inputMode="tel" autoComplete="tel" placeholder="09…" {...field('phone')} />
-        </label>
-        <label className="block">
-          <span className="label">Event area</span>
-          <input required className="input" placeholder="Bole, CMC…" {...field('area')} />
-        </label>
-        <div className="grid grid-cols-2 gap-3">
-          <label className="block">
-            <span className="label">People</span>
-            <input required className="input" inputMode="numeric" {...field('people')} />
-          </label>
-          <label className="block">
-            <span className="label">Event date</span>
-            <input required className="input" type="date" {...field('event_date')} />
-          </label>
-        </div>
-        <label className="block">
-          <span className="label">Preferred time</span>
-          <input className="input" type="time" {...field('event_time')} />
-        </label>
-        <label className="block">
-          <span className="label">Notes for the kitchen</span>
-          <textarea
-            className="input min-h-[100px] resize-y"
-            placeholder="Fasting / non-fasting, spicy level, delivery vs pickup…"
-            {...field('notes')}
-          />
-        </label>
-
-        <div>
-          <p className="mb-2 text-sm font-medium">Pay later with</p>
-          <div className="grid grid-cols-2 gap-2">
-            {(['cash', 'telebirr'] as const).map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => setForm({ ...form, payment: p })}
-                className={`h-12 rounded-[12px] border text-sm font-semibold capitalize ${
-                  form.payment === p ? 'border-ink bg-ink text-paper' : 'border-line bg-card text-ink-2'
-                }`}
+        <div className="relative px-5 pb-9 pt-4 sm:px-8 md:px-10 md:pb-12 md:pt-7">
+          <div className="flex items-center justify-between">
+            <Link
+              href="/"
+              aria-label="Home"
+              className="grid size-11 place-items-center rounded-full bg-paper/10 backdrop-blur transition hover:bg-paper/20"
+            >
+              <Back className="size-5" />
+            </Link>
+            <Link href="/" className="inline-flex items-baseline text-[22px] font-bold tracking-[-.04em] sm:text-[24px]">
+              Rome<span className="-ml-0.5 font-script text-[26px] font-normal tracking-normal text-mustard sm:text-[28px]">cafe</span>
+            </Link>
+            {s.phone ? (
+              <a
+                href={`tel:${s.phone}`}
+                aria-label="Call"
+                className="grid size-11 place-items-center rounded-full bg-paper/10 backdrop-blur transition hover:bg-paper/20"
               >
-                {p}
-              </button>
-            ))}
+                <Phone className="size-5" />
+              </a>
+            ) : (
+              <span className="size-11" />
+            )}
+          </div>
+
+          <div className="mt-9 max-w-[22rem] sm:mt-12 sm:max-w-md md:mt-14">
+            <p className="font-script text-[30px] leading-none text-mustard sm:text-[36px]">Agelgel</p>
+            <h1 className="mt-1 text-[42px] font-bold leading-[.96] tracking-[-.045em] sm:text-[56px] md:text-[72px]">
+              Catering<span className="text-mustard">.</span>
+            </h1>
+            <p className="mt-3 max-w-[280px] text-[14px] leading-relaxed text-paper/70 sm:max-w-sm sm:text-[15px]">
+              Trays for birthdays, meetings and family days. Pick a package — we confirm by phone before cooking.
+            </p>
+            <div className="mt-5 flex flex-wrap gap-2">
+              <span className={chip}>
+                <Tray className="size-3.5" /> {count || 'Custom'} trays
+              </span>
+              <span className={chip}>Phone confirm</span>
+              <span className={`${chip} max-[380px]:!hidden`}>Pay on the day</span>
+            </div>
           </div>
         </div>
+      </header>
+    </div>
+  );
+}
 
-        <button type="submit" disabled={sending} className={`${pill} w-full bg-green text-white disabled:opacity-60`}>
-          {sending ? 'Sending…' : 'Send catering request'}
-        </button>
+function Browse({
+  packages,
+  settings,
+  onChoose,
+}: {
+  packages: CateringPackage[];
+  settings: ShopSettings;
+  onChoose: (id: number | 'custom') => void;
+}) {
+  return (
+    <div className="mx-auto max-w-[960px] px-4 pb-16 pt-7 sm:px-6 md:px-8 md:pt-10">
+      {/* how it works — compact on mobile */}
+      <section className="mb-8 grid grid-cols-3 gap-2 sm:mb-10 sm:gap-4">
+        {[
+          ['01', 'Choose', 'A tray or custom'],
+          ['02', 'Tell us', 'Date & people'],
+          ['03', 'We call', 'Confirm & cook'],
+        ].map(([n, title, sub]) => (
+          <div key={n} className="rounded-[18px] border border-line-soft bg-card px-3 py-3.5 text-center sm:px-4 sm:py-4 sm:text-left">
+            <p className="text-[11px] font-semibold tabular-nums tracking-[.14em] text-mustard">{n}</p>
+            <p className="mt-1 text-[14px] font-bold tracking-[-.02em] sm:text-[15px]">{title}</p>
+            <p className="mt-0.5 hidden text-[12px] leading-snug text-muted sm:block">{sub}</p>
+          </div>
+        ))}
+      </section>
+
+      <div className="mb-4 flex items-end justify-between gap-3">
+        <div>
+          <p className="font-script text-[26px] leading-none text-green sm:text-[30px]">Packages</p>
+          <h2 className="mt-1 text-[22px] font-bold tracking-[-.03em] sm:text-[26px]">Pick a tray</h2>
+        </div>
+        <span className="pb-1 text-[12px] text-muted sm:text-[13px]">{packages.length} options</span>
+      </div>
+
+      {packages.length === 0 ? (
+        <p className="mb-4 rounded-[22px] border border-dashed border-line bg-card px-5 py-10 text-center text-muted">
+          No packages listed yet — send a custom request.
+        </p>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2 sm:gap-4">
+          {packages.map((p, i) => (
+            <Reveal key={p.id} delay={(i % 2) * 70}>
+              <PackageCard pkg={p} onSelect={() => onChoose(p.id)} />
+            </Reveal>
+          ))}
+        </div>
+      )}
+
+      <button
+        type="button"
+        onClick={() => onChoose('custom')}
+        className="group mt-3 flex w-full items-center gap-4 rounded-[22px] border border-dashed border-line bg-card p-4 text-left transition hover:border-ink/25 sm:mt-4 sm:p-5"
+      >
+        <span className="grid size-14 shrink-0 place-items-center rounded-[16px] bg-paper-2 text-green sm:size-16">
+          <Tray className="size-6" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[16px] font-bold tracking-[-.02em] sm:text-[18px]">Custom request</span>
+          <span className="mt-0.5 block text-[13px] leading-snug text-ink-2 sm:text-[14px]">
+            Your headcount, fasting or feast — we’ll shape the tray with you.
+          </span>
+        </span>
+        <Chevron className="size-4 shrink-0 text-muted transition group-hover:translate-x-0.5 group-hover:text-ink" />
+      </button>
+
+      <footer className="mt-12 flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-6 text-[13px] text-muted">
+        <p>Rome Cafe &amp; Restaurant · Catering</p>
         {settings.phone && (
-          <p className="pb-2 text-center text-sm text-muted">
-            Or call{' '}
-            <a href={`tel:${settings.phone}`} className="font-semibold text-ink underline-offset-2 hover:underline">
-              {settings.phone}
-            </a>
-          </p>
+          <a href={`tel:${settings.phone}`} className="font-medium text-ink-2 underline-offset-4 hover:underline">
+            Call {settings.phone}
+          </a>
         )}
+      </footer>
+    </div>
+  );
+}
+
+function PackageCard({ pkg: p, onSelect }: { pkg: CateringPackage; onSelect: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      className="group flex w-full gap-3.5 overflow-hidden rounded-[22px] border border-line-soft bg-card p-2.5 text-left transition duration-300 hover:border-line hover:shadow-[0_18px_40px_-24px_rgba(29,27,23,.35)] active:scale-[.99] sm:flex-col sm:gap-0 sm:p-0 sm:hover:-translate-y-0.5"
+    >
+      <div className="relative size-[100px] shrink-0 overflow-hidden rounded-[16px] sm:aspect-[16/10] sm:size-auto sm:w-full sm:rounded-b-none sm:rounded-t-[21px]">
+        {p.image ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={thumb(p.image, 460)}
+            alt=""
+            loading="lazy"
+            className="size-full object-cover transition duration-700 group-hover:scale-105"
+          />
+        ) : (
+          <div className="grid size-full place-items-center bg-paper-2 text-muted">
+            <Tray className="size-7" />
+          </div>
+        )}
+        <span className="absolute left-2.5 top-2.5 rounded-full bg-card/92 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-ink backdrop-blur sm:left-3 sm:top-3 sm:px-2.5 sm:py-1 sm:text-[11px]">
+          ~{p.serves} people
+        </span>
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col justify-center py-1 pr-1 sm:p-5">
+        <h3 className="text-[15px] font-bold leading-snug tracking-[-.015em] transition-colors group-hover:text-green sm:text-[17px]">
+          {p.name}
+        </h3>
+        {p.name_am && <p className="mt-0.5 font-ethiopic text-[12px] text-muted sm:text-[13px]">{p.name_am}</p>}
+        {p.description && (
+          <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-ink-2 sm:text-[13px]">{p.description}</p>
+        )}
+        <div className="mt-2 flex items-center justify-between gap-2 sm:mt-4">
+          <span className="text-[15px] font-bold tabular-nums tracking-[-.01em] sm:text-[16px]">
+            {p.price.toLocaleString('en-US')}
+            <small className="ml-0.5 text-[11px] font-medium text-muted">Br</small>
+          </span>
+          <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-green">
+            Select <Chevron className="size-3.5" />
+          </span>
+        </div>
+      </div>
+    </button>
+  );
+}
+
+function Details({
+  pkg,
+  custom,
+  form,
+  field,
+  setForm,
+  sending,
+  settings,
+  onBack,
+  onSubmit,
+}: {
+  pkg: CateringPackage | null;
+  custom: boolean;
+  form: Form;
+  field: (k: keyof Form) => {
+    value: string;
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => void;
+  };
+  setForm: React.Dispatch<React.SetStateAction<Form>>;
+  sending: boolean;
+  settings: ShopSettings;
+  onBack: () => void;
+  onSubmit: (e: React.FormEvent) => void;
+}) {
+  return (
+    <div className="mx-auto max-w-[560px] px-4 pb-28 pt-5 sm:px-6 md:pb-16 md:pt-8">
+      <button
+        type="button"
+        onClick={onBack}
+        className="mb-5 inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink-2 transition hover:text-ink"
+      >
+        <Back className="size-4" /> All packages
+      </button>
+
+      <div className="mb-6 overflow-hidden rounded-[22px] border border-line-soft bg-card">
+        {pkg ? (
+          <div className="flex gap-3.5 p-3">
+            {pkg.image ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={thumb(pkg.image, 120)} alt="" className="size-[72px] shrink-0 rounded-[14px] object-cover" />
+            ) : (
+              <div className="grid size-[72px] shrink-0 place-items-center rounded-[14px] bg-paper-2 text-muted">
+                <Tray className="size-5" />
+              </div>
+            )}
+            <div className="min-w-0 flex-1 self-center">
+              <p className="text-[11px] font-semibold uppercase tracking-[.14em] text-muted">Selected</p>
+              <p className="mt-0.5 truncate text-[16px] font-bold tracking-[-.02em]">{pkg.name}</p>
+              <p className="text-sm text-muted">
+                ~{pkg.serves} people · {br(pkg.price)}
+              </p>
+            </div>
+          </div>
+        ) : (
+          <div className="flex gap-3.5 p-4">
+            <span className="grid size-12 shrink-0 place-items-center rounded-[14px] bg-paper-2 text-green">
+              <Tray className="size-5" />
+            </span>
+            <div className="self-center">
+              <p className="text-[11px] font-semibold uppercase tracking-[.14em] text-muted">Selected</p>
+              <p className="mt-0.5 text-[16px] font-bold tracking-[-.02em]">Custom request</p>
+              <p className="text-sm text-muted">Describe the tray in your notes</p>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <p className="font-script text-[28px] leading-none text-green">Event details</p>
+      <h2 className="mt-1 text-[24px] font-bold tracking-[-.03em]">Who, where, when</h2>
+      <p className="mt-2 text-[14px] leading-relaxed text-ink-2">
+        We use this to call you back. Final price is confirmed on that call.
+      </p>
+
+      <form onSubmit={onSubmit} className="mt-6">
+        <Field label="Your name">
+          <input className="input" autoComplete="name" required {...field('name')} />
+        </Field>
+        <Field label="Phone number">
+          <input
+            className="input"
+            type="tel"
+            inputMode="tel"
+            placeholder="09__ ___ ___"
+            autoComplete="tel"
+            required
+            {...field('phone')}
+          />
+        </Field>
+        <Field label="Event area">
+          <input className="input" placeholder="e.g. Bole, near Edna Mall" required {...field('area')} />
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="People">
+            <input className="input tabular-nums" inputMode="numeric" required {...field('people')} />
+          </Field>
+          <Field label="Event date">
+            <input className="input" type="date" required {...field('event_date')} />
+          </Field>
+        </div>
+        <Field label="Preferred time" optional>
+          <input className="input" type="time" {...field('event_time')} />
+        </Field>
+        <Field label="Note for the kitchen" optional={!custom}>
+          <textarea
+            className="input min-h-[96px] resize-y"
+            rows={3}
+            required={custom}
+            placeholder={
+              custom
+                ? 'What should be on the tray? Fasting / non-fasting, allergies…'
+                : 'Fasting options, spicy level, delivery vs pickup…'
+            }
+            {...field('notes')}
+          />
+        </Field>
+
+        <h3 className="mb-3 mt-7 font-serif text-[20px] font-medium">Pay on the day</h3>
+        <div className="grid gap-2" role="radiogroup">
+          {(
+            [
+              ['cash', 'Cash'],
+              ['telebirr', 'telebirr'],
+            ] as const
+          ).map(([v, label]) => (
+            <label
+              key={v}
+              className={`flex cursor-pointer items-center gap-3 rounded-[12px] border bg-card p-3.5 font-medium ${
+                form.payment === v ? 'border-ink' : 'border-line'
+              }`}
+            >
+              <input
+                type="radio"
+                name="payment"
+                value={v}
+                checked={form.payment === v}
+                onChange={() => setForm((f) => ({ ...f, payment: v }))}
+                className="sr-only"
+              />
+              <span
+                className={`size-[18px] shrink-0 rounded-full border-[1.5px] ${
+                  form.payment === v ? 'border-[5.5px] border-ink' : 'border-line'
+                }`}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+
+        {pkg && (
+          <div className="mt-6 flex items-baseline justify-between border-t border-line pt-4">
+            <span className="text-ink-2">Estimate</span>
+            <span className="text-[20px] font-bold tabular-nums tracking-[-.02em]">{br(pkg.price)}</span>
+          </div>
+        )}
+
+        <div className="pb-safe sticky bottom-0 z-20 -mx-4 mt-5 border-t border-line/60 bg-paper/95 px-4 pt-3 backdrop-blur-md md:static md:mx-0 md:border-0 md:bg-transparent md:px-0 md:pt-6 md:backdrop-blur-none">
+          <button type="submit" disabled={sending} className="btn btn-green h-[54px] w-full rounded-[14px] text-base">
+            {sending ? 'Sending…' : pkg ? `Request · ${br(pkg.price)}` : 'Send custom request'}
+          </button>
+          {settings.phone && (
+            <p className="mt-2.5 hidden text-center text-sm text-muted md:block">
+              Or call{' '}
+              <a href={`tel:${settings.phone}`} className="font-semibold text-ink underline-offset-2 hover:underline">
+                {settings.phone}
+              </a>
+            </p>
+          )}
+        </div>
       </form>
     </div>
+  );
+}
+
+function Field({ label, optional, children }: { label: string; optional?: boolean; children: React.ReactNode }) {
+  return (
+    <label className="mb-3.5 block">
+      <span className="label">
+        {label} {optional && <small className="font-normal text-muted">(optional)</small>}
+      </span>
+      {children}
+    </label>
   );
 }
